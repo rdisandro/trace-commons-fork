@@ -9,12 +9,14 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
+pub mod antigravity;
 pub mod claude_code;
 pub mod cline;
 pub mod codex;
 pub mod compressed;
 pub mod discovery;
 pub mod gemini_cli;
+pub mod hermes_db;
 mod multi_root;
 pub mod opencode;
 pub(crate) mod opencode_db;
@@ -198,19 +200,16 @@ pub const SOURCE_TRAJECTORY: &str = "trajectory";
 pub const SOURCE_GEMINI_CLI: &str = "gemini-cli";
 pub const SOURCE_CLINE: &str = "cline";
 pub const SOURCE_OPENCODE: &str = "opencode";
+pub const SOURCE_ANTIGRAVITY: &str = "antigravity";
+pub const SOURCE_HERMES: &str = "hermes";
+/// Built-in Near AI Gateway Chat (`gateway-chat`). Matches `[a-z0-9-]` as
+/// required by [`trajectory::validate_source_name`].
+pub const SOURCE_GATEWAY_CHAT: &str = "gateway-chat";
 
-/// What an imported Antigravity conversation calls itself: `meta.source` on
-/// the staged trajectory file, and `SessionRef::declared_source` once
-/// discovery has read that file (K13).
-///
-/// Deliberately not a `SOURCE_*` constant beside the ones above: those name
-/// adapters registered in [`NATIVE_SOURCES`], and Antigravity has none --
-/// `trace_commons_contributor::antigravity` is a one-shot import command, not a `TraceSource`,
-/// and its conversations are staged into and read back by the `trajectory`
-/// adapter (see [`SOURCE_TRAJECTORY`] and `SessionRef::declared_source`'s own
-/// doc). This constant exists only so [`source_default_family`] and this
-/// crate's tests spell the string once rather than repeating the literal.
-pub const DECLARED_SOURCE_ANTIGRAVITY: &str = "antigravity";
+/// Alias kept for imported Antigravity trajectory conversations (`meta.source`
+/// on staged trajectory files, K13). Now shares the same `"antigravity"` slug
+/// as the native [`SOURCE_ANTIGRAVITY`] adapter.
+pub const DECLARED_SOURCE_ANTIGRAVITY: &str = SOURCE_ANTIGRAVITY;
 
 /// The protocol family a native source's own tool answers with by default,
 /// before any Private AI redirection changes where a call actually goes.
@@ -824,6 +823,14 @@ static NATIVE_SOURCES: &[SourceSpec] = &[
         // `~/.cline`.
         undeclared: Undeclared::Nothing,
     },
+    SourceSpec {
+        name: SOURCE_ANTIGRAVITY,
+        conventional_root: Some(antigravity::conventional_root_this_machine),
+        build: antigravity::AntigravitySource::for_declared_path,
+        // Same fail-closed policy as Gemini and Cline: an absent declaration
+        // constructs no adapter until the contributor explicitly enables it.
+        undeclared: Undeclared::Nothing,
+    },
 ];
 
 /// Registered adapters, including sources with no conventional location.
@@ -978,7 +985,7 @@ impl SourceRoots {
 
     /// Explicit per-session exports do not enable broad native discovery.
     pub fn with_managed_native_root(mut self, name: &'static str, root: PathBuf) -> Self {
-        if matches!(name, SOURCE_CLAUDE_CODE | SOURCE_CODEX) && root.is_dir() {
+        if matches!(name, SOURCE_CLAUDE_CODE | SOURCE_CODEX | SOURCE_OPENCODE) && root.is_dir() {
             let paths = self.managed_native.entry(name).or_default();
             paths.push(root);
             paths.sort();
@@ -1049,6 +1056,36 @@ impl SourceRoots {
         };
         if let Some(root) = trajectory {
             out.insert(SOURCE_TRAJECTORY, root);
+        }
+        out
+    }
+
+    /// For each declared Claude Code or Codex home whose store the tool has
+    /// not made yet ([`discovery::store_to_come`]): that store, and the
+    /// identity [`Self::source_identities`] will give the source once the
+    /// store is made and the home is read there. The daemon's automatic
+    /// grant records the home under this identity too, so the home and its
+    /// store are one source (owner decision 2026-11-18). Every other source
+    /// is absent.
+    pub fn stores_to_come(&self) -> BTreeMap<&'static str, (PathBuf, String)> {
+        let identities = self.source_identities();
+        let mut out = BTreeMap::new();
+        for spec in NATIVE_SOURCES {
+            let Some(SourceDeclaration::Watch { path }) = self.declared.get(spec.name) else {
+                continue;
+            };
+            let Some(store) = discovery::store_to_come(spec.name, path) else {
+                continue;
+            };
+            let root = path.to_string_lossy();
+            let Some(rest) = identities
+                .get(spec.name)
+                .and_then(|identity| identity.strip_prefix(root.as_ref()))
+            else {
+                continue;
+            };
+            let identity = format!("{}{rest}", store.to_string_lossy());
+            out.insert(spec.name, (store, identity));
         }
         out
     }
@@ -1192,6 +1229,7 @@ pub fn all_sources(roots: &SourceRoots) -> Vec<Box<dyn TraceSource>> {
 
     for spec in NATIVE_SOURCES {
         if spec.name == SOURCE_OPENCODE {
+            let mut opencode_sources: Vec<Box<dyn TraceSource>> = Vec::new();
             if let Some(managed) = &roots.managed_opencode {
                 let source = match roots.declared.get(spec.name) {
                     Some(SourceDeclaration::Watch { path }) => {
@@ -1199,9 +1237,27 @@ pub fn all_sources(roots: &SourceRoots) -> Vec<Box<dyn TraceSource>> {
                     }
                     _ => opencode::OpenCodeSource::managed(managed.clone()),
                 };
-                sources.push(Box::new(source));
-                continue;
+                opencode_sources.push(Box::new(source));
+            } else if let Some(SourceDeclaration::Watch { path }) = roots.declared.get(spec.name) {
+                opencode_sources.push(Box::new(opencode::OpenCodeSource::new(path.clone())));
             }
+            if let Some(managed_dbs) = roots.managed_native.get(spec.name) {
+                for dir in managed_dbs {
+                    let db = dir.join("opencode.db");
+                    if db.is_file() {
+                        opencode_sources.push(Box::new(opencode::OpenCodeSource::new(db)));
+                    }
+                }
+            }
+            match opencode_sources.len() {
+                0 => {}
+                1 => sources.push(opencode_sources.remove(0)),
+                _ => sources.push(Box::new(multi_root::MultiRootSource::new(
+                    spec.name,
+                    opencode_sources,
+                ))),
+            }
+            continue;
         }
         let primary = match roots.declared.get(spec.name) {
             Some(SourceDeclaration::Off) => None,
@@ -1277,6 +1333,48 @@ pub fn all_sources(roots: &SourceRoots) -> Vec<Box<dyn TraceSource>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A declared home with no store yet names the identity the source
+    /// will have once the store is made and the home is read there, the
+    /// grant's carry-over (owner decision 2026-11-18). A home with its
+    /// store, a store declared as itself, and an undeclared source name
+    /// none.
+    #[test]
+    fn a_home_without_its_store_names_the_identity_its_store_will_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = dir.path().join("claude-home");
+        let codex_store = dir.path().join("codex").join("sessions");
+        std::fs::create_dir_all(&claude_home).unwrap();
+        std::fs::create_dir_all(&codex_store).unwrap();
+        let declared = |claude: PathBuf| {
+            SourceRoots::new()
+                .declare(
+                    SOURCE_CLAUDE_CODE,
+                    Some(SourceDeclaration::Watch { path: claude }),
+                )
+                .declare(
+                    SOURCE_CODEX,
+                    Some(SourceDeclaration::Watch {
+                        path: codex_store.clone(),
+                    }),
+                )
+                .declare(SOURCE_GEMINI_CLI, None)
+        };
+        let before = declared(claude_home.clone());
+        let to_come = before.stores_to_come();
+        assert_eq!(to_come.len(), 1, "{to_come:?}");
+        let (store, identity) = to_come[SOURCE_CLAUDE_CODE].clone();
+        assert_eq!(store, claude_home.join("projects"));
+        assert_ne!(
+            Some(&identity),
+            before.source_identities().get(SOURCE_CLAUDE_CODE)
+        );
+
+        std::fs::create_dir(&store).unwrap();
+        let after = declared(discovery::declared_store(SOURCE_CLAUDE_CODE, &claude_home));
+        assert_eq!(after.source_identities()[SOURCE_CLAUDE_CODE], identity);
+        assert!(after.stores_to_come().is_empty());
+    }
 
     #[test]
     fn additional_native_roots_share_one_adapter_and_keep_off_authoritative() {
@@ -1658,7 +1756,8 @@ mod tests {
                 SOURCE_CLAUDE_CODE,
                 SOURCE_CODEX,
                 SOURCE_GEMINI_CLI,
-                SOURCE_CLINE
+                SOURCE_CLINE,
+                SOURCE_ANTIGRAVITY,
             ],
             "adding an adapter to the table must reach the CLI without a \
              call-site change"

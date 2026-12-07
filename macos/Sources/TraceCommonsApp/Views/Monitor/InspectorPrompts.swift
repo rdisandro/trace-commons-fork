@@ -51,6 +51,7 @@ struct InspectorPrompts: View {
                 ArmingOfferGlassCard(
                     offer: offer,
                     eyebrow: store.words?.optionalAutomation,
+                    step: model.armingOfferStep,
                     onArm: { model.acceptArmingOffer(offer) },
                     onDecline: { model.declineArmingOffer(offer) }
                 )
@@ -186,8 +187,8 @@ struct UndoDetail: View {
             Text(redactionBegun).fixedSize(horizontal: false, vertical: true)
         }
         if toast.offerUndo {
-            TimelineView(.periodic(from: at, by: 1)) { context in
-                Text(QueueLegacyWords.approvedAgo(max(0, Int(context.date.timeIntervalSince(at)))))
+            GlassPeriodicTimeline(from: at, by: 1) { date in
+                Text(QueueLegacyWords.approvedAgo(max(0, Int(date.timeIntervalSince(at)))))
                     .monospacedDigit()
             }
         }

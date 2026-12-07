@@ -135,8 +135,9 @@ pub const GATE_NOT_PINNED_HELP: &str = "This device isn't connected yet, so this
 /// the screen that uses it is built, rather than each shell writing its own.
 ///
 /// **Shown only where a model pass runs on every automatic session.** On the
-/// client the model pass is optional: it runs with `pii_filter = near-ai` or
-/// `TRACE_PRIVACY_FILTER_BACKEND` set, and on a default config only the fixed
+/// client the model pass is optional: it runs only with
+/// `TRACE_PRIVACY_FILTER_BACKEND` naming a sidecar or self-hosted filter
+/// (the client-side NEAR AI scan is retired), and on a default config only the fixed
 /// patterns run, which would make the second sentence untrue. The spec's R1
 /// makes the witness's certified full pipeline a precondition of automatic
 /// contribution, so a shell renders this only on the grant screen for a route
@@ -945,17 +946,11 @@ pub struct WitnessCapacityCopy {
 /// machine, and the daemon retries on its own.
 #[must_use]
 pub fn witness_capacity_notice(waiting_sessions: u64) -> WitnessCapacityCopy {
-    const REST: &str = "because the privacy witness is busy checking other traces. Nothing is sent until the witness can check";
+    // Short (owner, 2026-11-12): the count and what they wait on.
     let body = match waiting_sessions {
-        0 => format!(
-            "Approved traces are waiting {REST} them. They will be tried again automatically, and nothing has been lost."
-        ),
-        1 => format!(
-            "1 approved trace is waiting {REST} it. It will be tried again automatically, and nothing has been lost."
-        ),
-        n => format!(
-            "{n} approved traces are waiting {REST} them. They will be tried again automatically, and nothing has been lost."
-        ),
+        0 => "Traces waiting on the privacy scan.".to_string(),
+        1 => "1 trace waiting on the privacy scan.".to_string(),
+        n => format!("{n} traces waiting on the privacy scan."),
     };
     WitnessCapacityCopy {
         title: WITNESS_CAPACITY_TITLE,
@@ -1415,7 +1410,7 @@ pub const GATE_HELD_TITLE: &str = "Automatic contributing is on hold";
 /// Approved 2026-10-06. "On their own" is what separates this hold from
 /// the indefinite one rev 6 rejected: it releases the first full pass that
 /// finds the requirement met.
-pub const GATE_HELD_RELEASE: &str = "Nothing from these projects is sent while they wait, and nothing has been lost. They go out on their own once this changes.";
+pub const GATE_HELD_RELEASE: &str = "These go out once this changes.";
 
 /// What the contributor can do meanwhile. Shown beside a folder's
 /// [`ASK_ME_FIRST_ACTION`].
@@ -1607,14 +1602,6 @@ pub const DISCLOSURE_ROUTE_SETTINGS_UNREADABLE: &str =
 /// Local route, no model privacy filter attached.
 pub const DISCLOSURE_LOCAL_FILTER_NONE: &str = "Local redaction uses fixed patterns.";
 
-/// Local route, NEAR AI's hosted privacy filter attached.
-///
-/// Approved by the owner 2026-11-04 (Settings copy pass 2, P183). The client's NEAR AI adapter
-/// (`NearAiPrivacyFilterAdapter`) makes an ordinary HTTPS call and checks no
-/// attestation. The same trust statement `AUTO_RAW_SEND_BOTH_ENCLAVES` makes
-/// for the witness's hop, made here for this computer's own.
-pub const DISCLOSURE_LOCAL_FILTER_NEAR_AI: &str = "Remaining text then goes to NEAR AI's privacy filter. Its attestation isn't checked, so you trust NEAR AI with that text.";
-
 /// Local route, a privacy-filter endpoint named in the environment.
 ///
 /// Approved by the owner 2026-11-04 (Settings copy pass 2, P184).
@@ -1628,9 +1615,9 @@ pub const DISCLOSURE_LOCAL_FILTER_SIDECAR: &str =
 
 /// Local route, a filter setting the redactor refuses to build.
 ///
-/// Approved by the owner 2026-11-04 (Settings copy pass 2, P205). `build_redactor_with` refuses an unknown
-/// `pii_filter`, and the protocol crate refuses a malformed environment
-/// backend; neither falls back to patterns only.
+/// Approved by the owner 2026-11-04 (Settings copy pass 2, P205). The
+/// protocol crate refuses a malformed environment backend; it does not fall
+/// back to patterns only.
 pub const DISCLOSURE_LOCAL_FILTER_INVALID: &str =
     "The privacy filter setting is invalid, so nothing is sent until it's fixed.";
 
@@ -1824,7 +1811,6 @@ pub fn local_filter_line(filter: crate::disclosure::LocalFilter) -> &'static str
     use crate::disclosure::LocalFilter;
     match filter {
         LocalFilter::None => DISCLOSURE_LOCAL_FILTER_NONE,
-        LocalFilter::NearAi => DISCLOSURE_LOCAL_FILTER_NEAR_AI,
         LocalFilter::SelfHosted => DISCLOSURE_LOCAL_FILTER_SELF_HOSTED,
         LocalFilter::Sidecar => DISCLOSURE_LOCAL_FILTER_SIDECAR,
         LocalFilter::Invalid => DISCLOSURE_LOCAL_FILTER_INVALID,
@@ -3542,7 +3528,6 @@ mod tests {
         use crate::disclosure::LocalFilter;
         let lines: Vec<&str> = [
             LocalFilter::None,
-            LocalFilter::NearAi,
             LocalFilter::SelfHosted,
             LocalFilter::Sidecar,
             LocalFilter::Invalid,
@@ -3555,10 +3540,6 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        // The NEAR AI filter is a hop this app does not attest.
-        // Settings copy pass 2 (owner, 2026-11-04, P183) words it "isn't checked".
-        assert!(lines[1].contains("NEAR AI"));
-        assert!(lines[1].contains("attestation isn't checked"));
     }
 
     /// Receipts: the fetch is a disclosure to the provider (spec, the
@@ -4291,22 +4272,12 @@ mod tests {
         let many = witness_capacity_notice(3);
         let uncounted = witness_capacity_notice(0);
         assert_eq!(one.title, WITNESS_CAPACITY_TITLE);
-        assert!(
-            one.body.starts_with("1 approved trace is waiting"),
-            "{}",
-            one.body
-        );
-        assert!(
-            many.body.starts_with("3 approved traces are waiting"),
-            "{}",
-            many.body
-        );
+        assert_eq!(one.body, "1 trace waiting on the privacy scan.");
+        assert_eq!(many.body, "3 traces waiting on the privacy scan.");
         assert!(!uncounted.body.contains('0'), "{}", uncounted.body);
         for notice in [&one, &many, &uncounted] {
             let lower = notice.body.to_lowercase();
-            assert!(lower.contains("privacy witness is busy"), "{}", notice.body);
-            assert!(lower.contains("nothing is sent until"), "{}", notice.body);
-            assert!(lower.contains("nothing has been lost"), "{}", notice.body);
+            assert!(lower.contains("privacy scan"), "{}", notice.body);
             for word in ["error", "failed", "503", "saturated", "capacity"] {
                 assert!(!lower.contains(word), "{word} in: {}", notice.body);
             }

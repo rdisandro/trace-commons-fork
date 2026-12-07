@@ -11,6 +11,7 @@ members = [
     "crates/trace-commons-gate-api",
     "crates/trace-commons-gate-enclave",
     "crates/trace-commons-ingest",
+    "crates/trace-commons-ingest-contributor-tests",
     "crates/trace-commons-mark",
     "crates/trace-commons-operator-client",
     "crates/trace-commons-protocol",
@@ -36,9 +37,9 @@ resolver = "2"
 edition = "2024"
 # Raised from 1.92 on 2026-09-06. trace-commons-contributor takes an
 # unconditional (not optional, not feature-gated) git dependency on
-# ironwire_proxy, and the ironwire_*/ironclaw_* crates it pulls in declare
-# rust-version = 1.96. There is no way to build the contributor CLI below
-# this floor while that dependency exists.
+# nearai/ironwire, and the ironwire_*/ironclaw_* crates it pulls in were
+# written against rust-version = 1.96. There is no way to build the
+# contributor CLI below this floor while that dependency exists.
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/TraceCommons/trace-commons"

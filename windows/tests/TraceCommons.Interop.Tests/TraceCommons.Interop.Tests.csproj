@@ -42,12 +42,40 @@
   </ItemGroup>
 
   <!--
+    The Mac's own numbers for the Traces map, tree, transfers and map art
+    (slices W3, W4, W6), printed by a throwaway Swift probe; its _source key
+    says how.
+  -->
+  <ItemGroup>
+    <None Include="Fixtures/Map/*.json" Link="Fixtures/Map/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    A subscription_usage reply from the daemon's own serializer, pinned by
+    the contributor crate's
+    the_windows_subscription_usage_fixture_is_the_daemons_reply.
+  -->
+  <ItemGroup>
+    <None Include="Fixtures/SubscriptionUsage/*.json" Link="Fixtures/SubscriptionUsage/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
     The Insights analytics responses, shared with the GTK shell's tests and
     produced by the local service itself; see the README beside them.
   -->
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../../tests/fixtures/insights-analytics/*.json"
           Link="insights-analytics/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    The daemon's replies to the first run's calls, recorded from the
+    contributor daemon itself; see the README beside them.
+  -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../../../tests/fixtures/first-run/*.json"
+          Link="first-run/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -196,9 +224,6 @@
       so the only way to hold "no shell spells a control name" is to read the
       source as text.
     -->
-    <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.App/ViewModels/OnboardingViewModel.cs"
-          Link="OnboardingViewModel.cs.txt"
-          CopyToOutputDirectory="PreserveNewest" />
     <!--
       The history view model, for the refused-outcome guard. It renders the
       outcome list, and it is WinUI, so the only way to hold "a refusal says
@@ -206,9 +231,6 @@
     -->
     <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.App/ViewModels/HistoryViewModel.cs"
           Link="HistoryViewModel.cs.txt"
-          CopyToOutputDirectory="PreserveNewest" />
-    <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.App/OnboardingWindow.xaml"
-          Link="OnboardingWindow.xaml.txt"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -256,6 +278,61 @@
          Outside shell-source/ so the wording ratchet does not count it. -->
     <None Include="$(MSBuildThisFileDirectory)../../packaging/Package.appxmanifest"
           Link="manifest-source/Package.appxmanifest.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+    <!-- The app's project file, for the exe's version resource names
+         (ManifestBrandTests): Task Manager and Startup apps show them. -->
+    <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.App/TraceCommons.App.csproj"
+          Link="manifest-source/TraceCommons.App.csproj.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    The recorded-sample client (SampleDaemonTests).
+
+    TraceCommons.Interop compiles SampleDaemon.cs, and copies the macOS app's
+    recordings beside itself, in Debug only: a Release build cannot be put on
+    sample data. CI runs this suite in Release, so there the test assembly
+    compiles its own copy of the source under TC_SAMPLE_TESTS and copies the
+    recordings itself, and the sample tests still run. In Debug the
+    referenced assembly's copy is used and nothing is duplicated.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DefineConstants>$(DefineConstants);TC_SAMPLE_TESTS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <Compile Include="../../src/TraceCommons.Interop/SampleDaemon.cs" Link="SampleDaemon.cs" />
+    <Compile Include="../../src/TraceCommons.Interop/Chat/SampleChat.cs" Link="SampleChat.cs" />
+    <None Include="$(MSBuildThisFileDirectory)../../../macos/Sources/TCShellCore/DataContract/RecordedSamples/**/*.json"
+          Link="RecordedSamples/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.Interop/SampleExtras/**/*.json"
+          Link="SampleExtras/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!--
+    The interop project file, for the Debug-only recordings copy, and the two
+    halves of the capture naming: the gallery's grammar and the Windows
+    capture driver that must follow it.
+  -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../../src/TraceCommons.Interop/TraceCommons.Interop.csproj"
+          Link="interop-project/TraceCommons.Interop.csproj.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)../../../scripts/parity/gallery.py"
+          Link="parity/gallery.py.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)../../scripts/win-capture-samples.ps1"
+          Link="parity/win-capture-samples.ps1.txt"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!--
+    The C ABI header, for NativeBindingTests: every DllImport of the cdylib
+    must name a function it declares, with the same signature. The FFI
+    crate's copy; the macOS copy is kept byte-identical by that crate's tests.
+  -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../../../crates/trace-commons-contributor-ffi/include/trace_commons.h"
+          Link="abi/trace_commons.h.txt"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

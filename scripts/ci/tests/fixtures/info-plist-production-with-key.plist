@@ -16,6 +16,8 @@
          dylib's channel at launch and starts nothing on a mismatch or when
          this key is missing (staging design, section 4.3). -->
     <key>TCChannel</key><string>production</string>
+    <key>TCFeatureEnvironment</key><string>production</string>
+    <key>TCFeatureProfileDigest</key><string>4c7cd47fbb4ffa73eda9282731fa4805944ec9dae829e0c1a13bba376755208e</string>
     <key>TCPrivateAICampaignURL</key><string>https://storage.googleapis.com/tracecommons-flatpak/updates/private-ai-campaign.json</string>
     <key>CFBundleExecutable</key><string>TraceCommonsApp</string>
     <key>CFBundlePackageType</key><string>APPL</string>

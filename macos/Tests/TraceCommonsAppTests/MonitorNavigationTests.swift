@@ -420,6 +420,7 @@ final class MonitorNavigationTests: XCTestCase {
         XCTAssertTrue(main.contains("""
                 switch opening {
                 case .firstRun:
+                    dismissWindow(id: WindowID.chat)
                     dismissWindow(id: WindowID.monitor)
                     OpenMonitor.request()
                 case .monitor:
@@ -429,14 +430,23 @@ final class MonitorNavigationTests: XCTestCase {
         XCTAssertTrue(main.contains("""
                     guard !NSApp.windows.contains(where: { $0.isVisible && $0.styleMask.contains(.titled) }) else { return }
                     OpenMonitor.request()
-                case .nothing, .wait:
+                case .focusedChat:
+        """), "a launch the person started opens the Monitor in front unless a window is up")
+        XCTAssertTrue(main.contains("""
+                    if chatPrimary, dismissAutoOpenedMonitor() {
+                        OpenMonitor.request(activate: false)
+                    }
+                case .wait:
                     break
                 }
-        """), "a launch the person started opens the Monitor in front unless a window is up; a quiet one opens nothing")
+        """), "a quiet launch opens nothing; with Chat off the Monitor macOS 14 opened stays, as before Chat")
+        XCTAssertTrue(main.contains("""
+                if #available(macOS 15, *) { return false }
+        """), "only the Monitor macOS 14 opens by itself gives way to Chat")
         XCTAssertFalse(main.contains("launchActivates"), "the launch no longer opens a quiet window for an onboarded install")
     }
 
-    /// From macOS 15 SwiftUI does not open the Monitor by itself at launch;
+    /// From macOS 15 SwiftUI does not open Chat or Monitor by itself at launch;
     /// the policy is a type chosen once at entry, because `SceneBuilder`
     /// cannot branch on availability with an `else`. The floor is macOS 14,
     /// which keeps SwiftUI's own launch window.
@@ -444,22 +454,67 @@ final class MonitorNavigationTests: XCTestCase {
         let main = try Self.text("TraceCommonsAppMain.swift")
         XCTAssertTrue(main.contains("""
                 if #available(macOS 15, *) {
-                    TraceCommonsShell<MonitorLaunchSuppressed>.main()
+                    TraceCommonsShell<PrimaryLaunchSuppressed>.main()
                 } else {
-                    TraceCommonsShell<MonitorLaunchAutomatic>.main()
+                    TraceCommonsShell<PrimaryLaunchAutomatic>.main()
                 }
         """))
+        XCTAssertTrue(main.contains("chat.defaultLaunchBehavior(.suppressed)"))
         XCTAssertTrue(main.contains("monitor.defaultLaunchBehavior(.suppressed)"))
-        XCTAssertTrue(main.contains("MonitorLaunch.launch(MonitorScene("))
+        XCTAssertEqual(main.components(separatedBy: "defaultLaunchBehavior(.suppressed)").count - 1, 2,
+                       "only Chat and the Monitor are suppressed; first run, Settings and About keep their modifiers")
+        // macOS 14 opens the first window scene by itself: the Monitor, so a
+        // launch with Chat off is the launch from before Chat.
+        let monitorScene = try XCTUnwrap(main.range(of: "PrimaryLaunch.launchMonitor(MonitorScene("))
+        let chatScene = try XCTUnwrap(main.range(of: "PrimaryLaunch.launchChat(ChatScene("))
+        XCTAssertLessThan(monitorScene.lowerBound, chatScene.lowerBound, "the Monitor is declared before Chat")
         XCTAssertEqual(main.components(separatedBy: "Window(\"Monitor\", id: WindowID.monitor)").count - 1, 1,
                        "one Monitor scene, inside the policy's reach")
         XCTAssertEqual(main.components(separatedBy: "@main").count - 1, 1)
+        // New Chat and Chat exist only with `chat_main_experience` on; off,
+        // File > New is the system's own.
+        XCTAssertTrue(main.contains("""
+                if chatMenu.enabled {
+                    CommandGroup(replacing: .newItem) {
+        """))
     }
 
-    /// Before the core has said whether onboarding is required, a request
-    /// (a cold-start invite link or notification) opens the Monitor, which
-    /// waits on the core and then applies its own gate; it is never routed
-    /// from the placeholder status, which reads as onboarding required.
+    /// The Launcher holds a request made before the core has said, and
+    /// opens its window when the core answers or the deadline passes.
+    func test_theLauncherHoldsARequestUntilTheCoreAnswers() throws {
+        let main = try Self.text("TraceCommonsAppMain.swift")
+        XCTAssertTrue(main.contains("""
+                if LaunchRouting.holdsForCore(
+                    destination, onboardingKnown: model.onboardingKnown,
+                    chatPrimaryKnown: model.launchChatPrimary != nil)
+                {
+                    recordDestination(destination)
+                    heldDestination = destination
+                    holdForCore()
+                    return
+                }
+        """), "a request before the core answers must wait, keeping its destination")
+        XCTAssertTrue(main.contains("""
+                    .onChange(of: snap.onboardingKnown && snap.chatPrimaryKnown) { _, known in
+                        if known { releaseHeldRequest() }
+                    }
+        """), "the core's answer, and the flags', must release a held request")
+        XCTAssertTrue(main.contains("""
+                    try? await Task.sleep(for: LaunchRouting.coreAnswerDeadline)
+                    guard heldForCore else { return }
+                    let destination = heldDestination
+                    heldForCore = false
+                    heldDestination = nil
+                    let openChat = chatPrimary && (destination == nil || destination?.isChat == true)
+                    openWindow(id: openChat ? WindowID.chat : WindowID.monitor)
+        """), "a slow core must still put a window on screen")
+    }
+
+    /// Before the core has said whether onboarding is required, the routing
+    /// answer is the Monitor, which waits on the core and then applies its
+    /// own gate; it is never routed from the placeholder status, which reads
+    /// as onboarding required. The Launcher holds most of these requests
+    /// first (`LaunchRouting.holdsForCore`).
     func test_aRequestBeforeTheCoreAnswersOpensTheMonitor() {
         for destination: MonitorDestination? in [nil, .traces(entryId: nil), .traces(entryId: "entry-7"),
                                                   .home(.history), .inference, .settings(.compute)] {
@@ -543,12 +598,13 @@ final class MonitorNavigationTests: XCTestCase {
     func test_theLauncherOpensSettingsOutsideTheWindowSwitch() throws {
         let main = try Self.text("TraceCommonsAppMain.swift")
         XCTAssertTrue(main.contains("""
-                navigation.leave(destination)
+                recordDestination(destination)
                 let opening = LaunchRouting.opening(
                     destination, startup: model.startup, requiresOnboarding: model.requiresOnboarding,
-                    onboardingKnown: model.onboardingKnown)
+                    onboardingKnown: model.onboardingKnown, chatPrimary: chatPrimary)
                 switch opening.window {
                 case .firstRun: openWindow(id: WindowID.firstRun)
+                case .chat: openWindow(id: WindowID.chat)
                 case .monitor: openWindow(id: WindowID.monitor)
                 case nil: break
                 }
@@ -801,16 +857,18 @@ final class MonitorNavigationTests: XCTestCase {
         XCTAssertTrue(window.contains("Self.inspectorAvailable(shownTab, homePage: homePage, insightsDetail:"))
     }
 
-    /// Finishing first run closes it and opens the Monitor on Home.
+    /// Finishing first run closes it and hands off to the active primary
+    /// window (Chat when `chat_main_experience` is enabled, else Monitor Home).
     func test_finishingFirstRunOpensTheMonitor() throws {
         let firstRun = try Self.text("Views/Monitor/FirstRunViews.swift")
         XCTAssertTrue(firstRun.contains("dismissWindow(id: WindowID.firstRun)"))
-        XCTAssertTrue(firstRun.contains("OpenMonitor.request(LaunchRouting.handOff(pending: navigation.pending))"))
         XCTAssertTrue(firstRun.contains("""
                 .onChange(of: model.requiresOnboarding, initial: true) { _, requires in
                     guard !requires else { return }
                     dismissWindow(id: WindowID.firstRun)
-                    OpenMonitor.request(LaunchRouting.handOff(pending: navigation.pending))
+                    OpenMonitor.request(LaunchRouting.handOff(
+                        pending: navigation.pending,
+                        chatPrimary: model.featureIsEnabled("chat_main_experience")))
                 }
         """), "the hand-off must follow requiresOnboarding turning false, on the always-present container")
     }
@@ -902,7 +960,7 @@ final class MonitorNavigationTests: XCTestCase {
         XCTAssertTrue(main.contains("""
                 MenuBarStripLabel(model: model, store: menuPanel)
                     .task { launch() }
-                    .onChange(of: model.launchOpening, initial: true) { _, opening in
+                    .onChange(of: snap.launchOpening, initial: true) { _, opening in
                         openAtLaunch(opening)
                     }
         """), "the launch request must hang off the always-present label")

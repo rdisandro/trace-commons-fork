@@ -109,7 +109,6 @@ fn tauri_commands_project_shared_contributor_copy() {
     let disclosure = rust_function(&core_disclosure_source, "fn contributor_disclosure_copy");
     assert!(disclosure.contains("witness_copy::witness_copy"));
     assert!(disclosure.contains("private_inference_copy::private_inference_copy"));
-    assert!(disclosure.contains("privacy_scan_copy::privacy_scan_copy"));
     assert!(disclosure.contains("onboarding_copy::onboarding_copy"));
     // #1146's state map: each label's line and whether it reads as working
     // are the core's state table, never a shell's comparison of sentences.
@@ -288,26 +287,19 @@ fn tauri_commands_project_shared_contributor_copy() {
     assert!(preview.contains("consent_copy::consent_copy"));
     assert!(preview.contains("gate_statement"));
 
-    // Quitting says what keeps running, and that depends on whether this
-    // process hosts the watcher or is attached to one. The sentence and the
-    // role-to-sentence choice both belong to the shared crate.
+    // Quitting asks only when it would stop compute or Private AI, and the
+    // sentence and the choice of it belong to the shared crate.
     let platform = read(&root, "tauri-desktop/src-tauri/src/commands/platform.rs");
     let quit = rust_function(&platform, "fn quit_confirmation_copy");
-    assert!(quit.contains("quit_role()"));
+    assert!(quit.contains("quit_stops()"));
     let quit_value = rust_function(&platform, "fn quit_prompt_value");
     assert!(quit_value.contains("quit_copy::quit_prompt"));
     let state = read(&root, "tauri-desktop/src-tauri/src/state.rs");
-    let role = rust_function(&state, "fn quit_role(&self) -> QuitRole");
-    for role_name in [
-        "QuitRole::Hosting",
-        "QuitRole::Attached",
-        "QuitRole::Unavailable",
-    ] {
-        assert!(
-            role.contains(role_name),
-            "Tauri must map its daemon connection to `{role_name}`"
-        );
-    }
+    let stops = rust_function(&state, "fn private_ai_quit_stops");
+    assert!(
+        stops.contains("quit_needs_notice("),
+        "Tauri must ask the shared table whether quitting stops Private AI"
+    );
 }
 
 #[test]
@@ -642,56 +634,6 @@ fn copy_commands_reach_the_frontend_through_tauri_and_render_at_safety_surfaces(
         panel_cost < panel_action,
         "Private AI credential cost must appear before the sign-in action"
     );
-
-    // The daemon holds uploads while the NEAR AI notice is unacknowledged.
-    // Tauri must offer the shared notice and its acknowledgement outside
-    // onboarding, and never offer the confirmation without the notice.
-    let queue_status = read(
-        &root,
-        "tauri-desktop/frontend/src/features/waiting/components/queue-status-panel.tsx",
-    );
-    assert!(queue_status.contains("<NearAiNoticeRecovery"));
-    assert!(queue_status.contains("!== NEAR_AI_NOTICE_LABEL"));
-    let recovery = read(
-        &root,
-        "tauri-desktop/frontend/src/features/waiting/components/near-ai-notice-recovery.tsx",
-    );
-    for rendered_copy in [
-        "useContributorDisclosureCopy",
-        "disclosure.data?.privacy_scan",
-        "{copy.disclosure}",
-        "{copy.offer}",
-        "copy.recovery_action",
-        "{copy.recovery_failed}",
-    ] {
-        assert!(
-            recovery.contains(rendered_copy),
-            "NEAR AI notice recovery must use `{rendered_copy}`"
-        );
-    }
-    let not_ready = recovery
-        .find("recovery.kind !== \"ready\"")
-        .expect("the recovery refuses to render without shared copy");
-    let confirm = recovery
-        .find("copy.recovery_confirm")
-        .expect("the recovery renders the shared confirmation");
-    assert!(
-        not_ready < confirm,
-        "the confirmation must be unreachable until the shared notice loads"
-    );
-    let recovery_hook = read(
-        &root,
-        "tauri-desktop/frontend/src/features/waiting/hooks/use-near-ai-notice-recovery.ts",
-    );
-    assert!(recovery_hook.contains("mutationFn: acknowledgeNearAiNotice"));
-
-    let privacy_step = read(
-        &root,
-        "tauri-desktop/frontend/src/features/onboarding/components/onboarding-privacy-step.tsx",
-    );
-    assert!(privacy_step.contains("disclosure.data?.privacy_scan"));
-    assert!(privacy_step.contains("{copy.disclosure}"));
-    assert!(privacy_step.contains("disabled={busy || !copy}"));
 
     let roots_step = read(
         &root,

@@ -26,8 +26,14 @@ use trace_commons_protocol::insights_cards::{InsightCardResult, InsightQuestionI
 
 #[path = "insights_analytics.rs"]
 mod analytics;
+#[path = "insights_benchmarks.rs"]
+mod benchmarks;
 #[path = "insights_evidence.rs"]
 mod evidence;
+#[path = "insights_live.rs"]
+mod live;
+#[path = "insights_usage.rs"]
+mod usage;
 
 /// A chooser belongs to the selection and view lifetime that opened it.
 #[derive(Clone)]
@@ -197,6 +203,12 @@ fn label(text: &str) -> gtk::Label {
 }
 
 impl InsightsView {
+    /// Connected windows reuse their existing worker; standalone analysis never
+    /// creates a backend merely to show this page.
+    pub(super) fn bind_app(&self, app: &Rc<super::App>) {
+        self.analytics.bind_app(app);
+    }
+
     pub fn new(window: &adw::ApplicationWindow) -> Rc<Self> {
         Self::with_store(window, None)
     }
@@ -254,6 +266,7 @@ impl InsightsView {
             .expanded(true)
             .child(&summary_body)
             .build();
+        super::glass_motion::expander(&summary_expander);
         content.append(&summary_expander);
         let episode_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         episode_body.append(&label(copy("episode_scope")));
@@ -310,6 +323,7 @@ impl InsightsView {
             .label(copy("episode_title"))
             .child(&episode_body)
             .build();
+        super::glass_motion::expander(&episode_expander);
         content.append(&episode_expander);
         let card_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         card_body.append(&label(copy("card_selection_notice")));
@@ -343,6 +357,7 @@ impl InsightsView {
             .label(copy("card_title"))
             .child(&card_body)
             .build();
+        super::glass_motion::expander(&card_expander);
         content.append(&card_expander);
         let detail = label("");
         content.append(&detail);
@@ -365,6 +380,7 @@ impl InsightsView {
             .child(&evidence_content)
             .visible(false)
             .build();
+        super::glass_motion::expander(&evidence_expander);
         content.append(&evidence_expander);
         let assessment = gtk::Box::new(gtk::Orientation::Vertical, 8);
         assessment.append(&label(copy("assessment_notice")));
@@ -414,6 +430,7 @@ impl InsightsView {
         for tab in analytics::Tab::ALL {
             let page: gtk::Widget = match tab {
                 analytics::Tab::Overview => analytics.overview.clone().upcast(),
+                analytics::Tab::Benchmarks => analytics.benchmarks.root.clone().upcast(),
                 analytics::Tab::Patterns => analytics.patterns.clone().upcast(),
                 analytics::Tab::Sessions => analytics.sessions.clone().upcast(),
                 analytics::Tab::Analyze => analyze.clone().upcast(),
@@ -424,7 +441,15 @@ impl InsightsView {
         let switcher = gtk::StackSwitcher::new();
         switcher.set_stack(Some(&tabs));
         let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        tab_row.append(&switcher);
+        // Keep every destination reachable even when the native switcher's
+        // label minimum exceeds a narrow pane or an enlarged text setting.
+        let tab_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .child(&switcher)
+            .build();
+        tab_row.append(&tab_scroller);
         for setter in [
             gtk::prelude::WidgetExt::set_margin_top,
             gtk::prelude::WidgetExt::set_margin_start,
@@ -433,6 +458,7 @@ impl InsightsView {
             setter(&tab_row, 12);
         }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        root.add_css_class("tc-insights");
         root.append(&tab_row);
         root.append(&tabs);
         let weak = Rc::downgrade(&analytics);
@@ -702,6 +728,7 @@ impl InsightsView {
             application.connect_shutdown(move |_| {
                 if let Some(view) = weak.upgrade() {
                     view.flight.borrow_mut().closed = true;
+                    view.analytics.suspend();
                 }
             });
         }
@@ -712,6 +739,18 @@ impl InsightsView {
         window.connect_close_request(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.flight.borrow_mut().cancelled = true;
+                view.analytics.invalidate();
+                // Other close handlers may keep the window open for confirmation.
+                // Restore a canceled in-flight read only if this view still has a
+                // mapped surface after those handlers; real hide/unmap suspends it.
+                let weak = Rc::downgrade(&view);
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(view) = weak.upgrade() {
+                        if view.root.is_mapped() && !view.flight.borrow().closed {
+                            view.analytics.resume();
+                        }
+                    }
+                });
                 view.mutation_notice.set_text("");
                 view.episode_success_notice.borrow_mut().take();
                 view.invalidate_choosers();
@@ -724,6 +763,7 @@ impl InsightsView {
         window.connect_hide(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.flight.borrow_mut().cancelled = true;
+                view.analytics.suspend();
                 view.mutation_notice.set_text("");
                 view.episode_success_notice.borrow_mut().take();
                 view.invalidate_choosers();
@@ -751,11 +791,13 @@ impl InsightsView {
                 view.invalidate_episode_draft();
                 view.invalidate_cards();
                 view.flight.borrow_mut().cancelled = true;
+                view.analytics.suspend();
             }
         });
         let weak = Rc::downgrade(&view);
         view.root.connect_map(move |_| {
             if let Some(view) = weak.upgrade() {
+                view.analytics.resume();
                 view.mutation_notice.set_text("");
                 view.episode_success_notice.borrow_mut().take();
                 view.invalidate_episode_draft();
@@ -2363,6 +2405,69 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Linux GTK display; run alone with --ignored --test-threads=1"]
+    fn mounted_insights_tabs_have_visible_labels_and_switch_pages() {
+        assert_eq!(std::env::consts::OS, "linux");
+        let context = gtk::glib::MainContext::default();
+        let _owner = context.acquire().unwrap();
+        adw::init().expect("GTK display unavailable");
+        super::super::style::install();
+        let window = adw::ApplicationWindow::builder()
+            .default_width(980)
+            .default_height(720)
+            .build();
+        let store = std::env::temp_dir().join(format!("tc-insights-nav-{}", uuid::Uuid::new_v4()));
+        let view = InsightsView::with_store(&window, Some(store));
+        window.set_content(Some(&view.root));
+        window.present();
+        let settle = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < end {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        settle();
+        let row = view.root.first_child().unwrap();
+        let scroller = row
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let viewport = scroller.child().unwrap();
+        let switcher = viewport
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::StackSwitcher>()
+            .unwrap();
+        let stack = switcher.stack().unwrap();
+        let mut button = switcher.first_child();
+        for tab in analytics::Tab::ALL {
+            let widget = button.take().expect("one control per destination");
+            let control = widget.clone().downcast::<gtk::ToggleButton>().unwrap();
+            let label = control.child().unwrap().downcast::<gtk::Label>().unwrap();
+            assert_eq!(label.text(), copy(tab.title_key()));
+            assert!(label.is_mapped() && label.width() > 0 && label.height() > 0);
+            assert!(control.grab_focus());
+            control.emit_clicked();
+            settle();
+            assert_eq!(stack.visible_child_name().as_deref(), Some(tab.name()));
+            let bounds = label.compute_bounds(&scroller).unwrap();
+            assert!(
+                bounds.x() >= 0.0 && bounds.y() >= 0.0,
+                "label clipped at start"
+            );
+            assert!(
+                bounds.x() + bounds.width() <= scroller.width() as f32,
+                "label clipped at end"
+            );
+            button = widget.next_sibling();
+        }
+        assert!(button.is_none());
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a Linux GTK display; run alone with --ignored --test-threads=1"]
     fn local_first_window_lists_mission_drafts_only_while_missions_are_shown() {
         assert_eq!(
             std::env::consts::OS,
@@ -3206,5 +3311,92 @@ mod tests {
         assert!(view.flight.borrow().closed || view.flight.borrow().cancelled);
         assert_eq!(view.detail.text(), before);
         std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    /// The Overview fits the Monitor's 440 main pane with equal insets on
+    /// both sides: its cards ran to the pane's right edge, the By model /
+    /// By project / By tool switcher's buttons kept a libadwaita minimum
+    /// that made the column about 8 wider than its room.
+    #[test]
+    #[ignore = "requires a GTK display; exercised by weston"]
+    fn mounted_overview_fits_the_main_pane_with_equal_insets() {
+        let context = gtk::glib::MainContext::default();
+        let _owner = context.acquire().unwrap();
+        adw::init().expect("GTK display unavailable");
+        super::super::style::install();
+        let pane = super::super::monitor::pane_layout::MAIN_WIDTH as i32;
+        let window = adw::ApplicationWindow::builder()
+            .default_width(pane)
+            .default_height(720)
+            .build();
+        let store = std::env::temp_dir().join(format!("tc-insights-fit-{}", uuid::Uuid::new_v4()));
+        let view = InsightsView::with_store(&window, Some(store.clone()));
+        let page = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&view.root)
+            .build();
+        window.set_content(Some(&page));
+        window.present();
+        let settle = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < end {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        settle();
+        let overview: gtk::Widget = view.analytics.overview.clone().upcast();
+        let body = overview
+            .first_child()
+            .and_then(|viewport| viewport.first_child())
+            .expect("the Overview's column");
+        // Each widget in the column that needs more than the column has.
+        let mut all = vec![body.clone()];
+        let mut index = 0;
+        while index < all.len() {
+            let mut child = all[index].first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                all.push(next);
+            }
+            index += 1;
+        }
+        let room = pane - body.margin_start() - body.margin_end();
+        let wide: Vec<String> = all
+            .iter()
+            .filter(|widget| widget.is_mapped())
+            .filter_map(|widget| {
+                let least = widget.measure(gtk::Orientation::Horizontal, -1).0
+                    + widget.margin_start()
+                    + widget.margin_end();
+                (least > room).then(|| {
+                    format!(
+                        "{} {:?} needs {least}",
+                        widget.type_().name(),
+                        widget.css_classes()
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            wide.is_empty(),
+            "the Overview's column has {room} in a {pane} pane: {wide:?}"
+        );
+        let least = view.root.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(
+            least <= pane,
+            "Insights needs {least} wide, the pane is {pane}"
+        );
+        // Laid out at the pane's width, the column's insets are equal.
+        let bounds = body.compute_bounds(&page).expect("laid out");
+        let left = bounds.x();
+        let right = page.width() as f32 - bounds.x() - bounds.width();
+        assert!(
+            (left - right).abs() <= 0.5,
+            "the Overview's insets are {left} and {right} in a {} pane",
+            page.width()
+        );
+        window.close();
+        let _ = std::fs::remove_dir_all(&store);
     }
 }

@@ -22,11 +22,11 @@ use trace_commons_protocol::trace_contribution::{
 
 use crate::config::{ConfigStore, ContributorConfig, Receipt, WitnessSettings, config_allowlist};
 use crate::envelope::{
-    MAX_ENVELOPE_BYTES, NearAiSettings, apply_granted_scopes, build_deterministic_preview_redactor,
-    build_preview_raw_contribution, build_raw_contribution_with_verdict, build_redactor_with,
+    MAX_ENVELOPE_BYTES, apply_granted_scopes, build_deterministic_preview_redactor,
+    build_preview_raw_contribution, build_raw_contribution_with_verdict, build_redactor,
     canary_self_test_async, envelope_has_residual_secret, envelope_size, envelope_size_ok,
-    near_ai_settings_from_env, parse_scope_names, parse_use_names, raw_contribution_size,
-    raw_contribution_size_ok, redact_to_envelope,
+    parse_scope_names, parse_use_names, raw_contribution_size, raw_contribution_size_ok,
+    redact_to_envelope,
 };
 use crate::identity::{
     DeviceIdentity, build_signed_claim_request, build_signed_claim_request_with_scopes,
@@ -153,8 +153,6 @@ pub struct SubmitPreconditionFailure(pub &'static str);
 /// The canary planted a known secret and the configured filter did not
 /// remove it. Nothing may be sent through that filter.
 pub const PRECONDITION_CANARY_FAILED: &str = "privacy-filter-canary-failed";
-/// The NEAR AI first-use notice could not be recorded as shown.
-pub const PRECONDITION_NEAR_AI_NOTICE_UNRECORDED: &str = "near-ai-notice-not-acknowledged";
 /// No usable device identity, so nothing can be signed.
 pub const PRECONDITION_NOT_LOGGED_IN: &str = "not-logged-in";
 /// Upstream classifier outage after its own retries. The daemon may retry
@@ -243,6 +241,9 @@ pub enum SubmitOutcome {
         session_ref: String,
         size_bytes: Option<usize>,
         limit_bytes: Option<usize>,
+        /// `(windows_needed, windows_allowed)` when the witness refused the
+        /// session as too large to review; `None` for every other refusal.
+        review_limits: Option<(u64, u64)>,
     }, // canary hit, fail-closed PII filter, too large
     Failed {
         reason_label: String,
@@ -422,7 +423,6 @@ pub enum ReceiptShipped {
 #[derive(Default)]
 pub struct SubmitOptions {
     pub dry_run: bool,
-    pub pii_filter: Option<String>,
     /// Drop model reasoning from every session in this run before envelope
     /// construction. Reasoning is included by default.
     pub no_reasoning: bool,
@@ -455,6 +455,7 @@ fn refused(reason_label: &str, session_ref: &str) -> SubmitOutcome {
         session_ref: session_ref.to_string(),
         size_bytes: None,
         limit_bytes: None,
+        review_limits: None,
     }
 }
 
@@ -467,6 +468,7 @@ fn refused_for_size(session_ref: &str, size_bytes: usize, limit_bytes: usize) ->
         session_ref: session_ref.to_string(),
         size_bytes: Some(size_bytes),
         limit_bytes: Some(crate::envelope::clamp_envelope_limit(limit_bytes)),
+        review_limits: None,
     }
 }
 
@@ -641,44 +643,57 @@ pub async fn submit_sessions(
 /// The witness labels after which a batch stops contacting the witness.
 ///
 /// Each says the witness cannot take work right now -- it did not answer in
-/// time, could not be reached, or asked to be left alone -- and the next
-/// session would meet the same answer only after waiting for it again: up
+/// time, could not be reached, could not complete a review, or asked to be
+/// left alone -- and the next session would meet the same answer only after
+/// waiting for it again: up
 /// to `WITNESS_REVIEW_TIMEOUT` each, which across a `--since 48h` batch was
 /// an hour of silence. A session skipped this way is `Failed` under the same
 /// label, never sent anywhere and never refused: running `submit` again
 /// tries it.
-pub const WITNESS_BATCH_STOP_LABELS: [&str; 3] = [
+pub const WITNESS_BATCH_STOP_LABELS: [&str; 5] = [
     "witness_timeout",
     "witness_unreachable",
+    trace_commons_protocol::witness_refusal::WITNESS_CLASSIFIER_UNAVAILABLE,
+    trace_commons_protocol::witness_refusal::WITNESS_REDACTION_FAILED,
     REASON_WITNESS_SATURATED,
 ];
 
 /// Whether a witness failure label says its evidence could not be fetched,
 /// so nothing was judged: the witness ran past its deadline
-/// (`witness_timeout`), could not be reached (`witness_unreachable`), or did
-/// not hand over its attestation (`witness_attestation_unavailable`: a
-/// non-success answer, a body with no quote, a broken connection) or Intel's
+/// (`witness_timeout`), could not be reached or answered that it cannot
+/// serve right now (`witness_unreachable`: a `5xx` such as `503
+/// witness_signing_unavailable`, or a gateway with nothing behind it), could
+/// not complete classification or redaction (`witness_classifier_unavailable`
+/// or `witness_redaction_failed`), or did not hand over its attestation
+/// (`witness_attestation_unavailable`: a non-success answer, a body with no
+/// quote, a broken connection) or Intel's
 /// collateral (`witness_collateral_unavailable`). Such a session is `Failed`,
-/// never refused, and the daemon retries it with the transient-upload
-/// backoff, holding it for a person under the same label once that budget is
-/// spent. A busy witness (`witness_saturated`) is not covered: it names its
-/// own retry delay and has its own path.
+/// never refused, and the daemon retries it with a per-trace backoff while
+/// preserving its approval. A busy witness (`witness_saturated`) is not
+/// covered: it names its own retry delay and has its own path.
 ///
-/// Fetching is the only thing these labels say failed. Evidence that was
+/// Fetching or serving is the only thing these labels say failed. Evidence that was
 /// fetched and did not verify has labels of its own
 /// ([`witness_trust_hold`]), and every other witness label is a
 /// judgement or a local refusal that stays one. Nothing is uploaded without a
 /// verified witness either way.
 #[must_use]
 pub fn witness_failure_is_transient(label: &str) -> bool {
-    matches!(
-        label,
-        "witness_timeout"
-            | "witness_unreachable"
-            | "witness_attestation_unavailable"
-            | "witness_collateral_unavailable"
-    )
+    WITNESS_TRANSIENT_LABELS.contains(&label)
 }
+
+/// The labels [`witness_failure_is_transient`] accepts. Several places map
+/// each of them by name (copy, holds, the witness-blocked report, batch
+/// stops); `every_transient_witness_label_has_an_answer_at_every_site`
+/// fails until a label added here is given one at each.
+pub const WITNESS_TRANSIENT_LABELS: [&str; 6] = [
+    "witness_timeout",
+    "witness_unreachable",
+    trace_commons_protocol::witness_refusal::WITNESS_CLASSIFIER_UNAVAILABLE,
+    trace_commons_protocol::witness_refusal::WITNESS_REDACTION_FAILED,
+    "witness_attestation_unavailable",
+    "witness_collateral_unavailable",
+];
 
 /// The label to hold a session for a person under when the witness's
 /// evidence was fetched and did not verify, or `None` for any other label.
@@ -775,7 +790,7 @@ pub async fn submit_sessions_with_progress(
     let mut contexts = Vec::with_capacity(lanes);
     for _ in 0..lanes {
         contexts.push(crate::daemon::run_blocking(|| {
-            SubmitContext::new(store, cfg, opts, near_ai_settings_from_env())
+            SubmitContext::new(store, cfg, opts)
         })?);
     }
     let lanes: Vec<_> = contexts
@@ -911,10 +926,6 @@ pub(crate) enum WitnessForPin {
 /// one for the life of the process and feeds it a session at a time, so a
 /// background upload takes byte-for-byte the same path as an interactive one
 /// rather than a parallel reimplementation of it.
-///
-/// `near_ai` is supplied by the caller rather than read from the environment,
-/// because a daemon started by a service manager inherits none of the user's
-/// shell environment.
 pub struct SubmitContext<'a> {
     store: &'a ConfigStore,
     cfg: &'a ContributorConfig,
@@ -924,8 +935,6 @@ pub struct SubmitContext<'a> {
     issuer: IssuerClient,
     claim: Option<ClaimToken>,
     canary_checked: bool,
-    near_ai_notice_recorded: bool,
-    near_ai: Option<NearAiSettings>,
     receipts: Vec<Receipt>,
     /// The server verdicts the history cache holds, read once here like
     /// `receipts` (see [`crate::daemon::history::reported_verdicts`]). Only a
@@ -989,6 +998,10 @@ pub struct SubmitContext<'a> {
     /// `last_receipt_shipped`. Atomic only because `witness_envelope`
     /// borrows the context immutably; there is no concurrency here.
     last_witness_retry_after: std::sync::atomic::AtomicU32,
+    /// The counts a witness gave when it refused the last submission as too
+    /// large to review, `(windows_needed, windows_allowed)`; `None`
+    /// otherwise. Reset like `last_witness_retry_after`.
+    last_witness_review_limits: std::sync::Mutex<Option<(u64, u64)>>,
     /// The wait ingest's rate limit asked for on the last submission, in
     /// seconds; zero for none. Reset like `last_witness_retry_after`. See
     /// [`REASON_RATE_LIMITED`].
@@ -997,6 +1010,12 @@ pub struct SubmitContext<'a> {
     /// (or a body `retry_after_seconds`) on the most recent submission; zero
     /// for none. Reset like `last_rate_limit_retry_after`.
     last_unavailable_retry_after: std::sync::atomic::AtomicU32,
+    /// The wait, in seconds, ingest named when it refused the last
+    /// submission with `account_limit_reached` (the body's
+    /// `retry_after_seconds`, or `Retry-After`); zero for none, which is
+    /// what ingest sends when the allowance has no reset. Reset like
+    /// `last_rate_limit_retry_after`. Unclamped; the daemon caps it.
+    last_account_limit_retry_after: std::sync::atomic::AtomicU32,
     /// When the last submission started sending to ingest, or `None` if it
     /// stopped before any send (a hold, a local refusal, a classifier
     /// failure, a dry run). Reset at the start of each submission. The
@@ -1036,9 +1055,8 @@ impl<'a> SubmitContext<'a> {
         store: &'a ConfigStore,
         cfg: &'a ContributorConfig,
         opts: &'a SubmitOptions,
-        near_ai: Option<NearAiSettings>,
     ) -> Result<Self> {
-        let effective_cfg = effective_config(cfg, opts);
+        let effective_cfg = cfg.clone();
         let device = if opts.unenrolled_preview {
             None
         } else if opts.dry_run {
@@ -1073,8 +1091,6 @@ impl<'a> SubmitContext<'a> {
             issuer,
             claim: None,
             canary_checked: false,
-            near_ai_notice_recorded: false,
-            near_ai,
             receipts,
             verdicts,
             canary_runs: 0,
@@ -1089,8 +1105,10 @@ impl<'a> SubmitContext<'a> {
             background_witness: false,
             upload_provenance: None,
             last_witness_retry_after: std::sync::atomic::AtomicU32::new(0),
+            last_witness_review_limits: std::sync::Mutex::new(None),
             last_rate_limit_retry_after: std::sync::atomic::AtomicU32::new(0),
             last_unavailable_retry_after: std::sync::atomic::AtomicU32::new(0),
+            last_account_limit_retry_after: std::sync::atomic::AtomicU32::new(0),
             last_ingest_send_at: None,
             #[cfg(test)]
             receipt_override: None,
@@ -1131,9 +1149,10 @@ impl<'a> SubmitContext<'a> {
     /// is not the session file.
     ///
     /// An earlier version of this took a *digest* and refused when the
-    /// rebuilt envelope did not match it. That is correct and unusable: the
-    /// pilot runs `pii_filter = "near-ai"`, an LLM-backed filter does not
-    /// return identical spans for identical text, and so every previewed
+    /// rebuilt envelope did not match it. That is correct and unusable
+    /// whenever a redaction step does not reproduce itself -- the pilot then
+    /// ran an LLM-backed client-side filter (since retired), which does not
+    /// return identical spans for identical text -- and so every previewed
     /// entry was refused, re-offered, previewed again, and refused again --
     /// the primary consent path never completed. Handing the pipeline the
     /// approved bytes removes the divergence instead of detecting it: what
@@ -1305,12 +1324,8 @@ impl<'a> SubmitContext<'a> {
         if envelope.submission_id != crate::source::submission_id_for(&transcript.session_hash) {
             anyhow::bail!("witness-review-source-mismatch");
         }
-        let redactor = build_redactor_with(
-            &self.effective_cfg,
-            transcript.cwd.as_deref(),
-            self.near_ai.clone(),
-        )
-        .map_err(|_| anyhow::anyhow!("pii-filter-unavailable"))?;
+        let redactor = build_redactor(transcript.cwd.as_deref())
+            .map_err(|_| anyhow::anyhow!("pii-filter-unavailable"))?;
         if residual_secret_refusal(&redactor, &envelope, &transcript.session_hash)?.is_some() {
             anyhow::bail!("secret-leak-detected");
         }
@@ -1448,12 +1463,8 @@ impl<'a> SubmitContext<'a> {
         if envelope.submission_id != crate::source::submission_id_for(&transcript.session_hash) {
             anyhow::bail!("witness-review-source-mismatch");
         }
-        let redactor = build_redactor_with(
-            &self.effective_cfg,
-            transcript.cwd.as_deref(),
-            self.near_ai.clone(),
-        )
-        .map_err(|_| anyhow::anyhow!("pii-filter-unavailable"))?;
+        let redactor = build_redactor(transcript.cwd.as_deref())
+            .map_err(|_| anyhow::anyhow!("pii-filter-unavailable"))?;
         if residual_secret_refusal(&redactor, &envelope, &transcript.session_hash)?.is_some() {
             anyhow::bail!("secret-leak-detected");
         }
@@ -1466,11 +1477,6 @@ impl<'a> SubmitContext<'a> {
     /// describes what actually determines the envelope.
     pub fn effective_cfg(&self) -> &ContributorConfig {
         &self.effective_cfg
-    }
-
-    /// The NEAR AI privacy-filter settings in force, if any.
-    pub fn near_ai(&self) -> Option<&NearAiSettings> {
-        self.near_ai.as_ref()
     }
 
     /// Redact and submit one session, loading it from `source` first.
@@ -1712,6 +1718,16 @@ impl<'a> SubmitContext<'a> {
                 self.last_witness_retry_after
                     .store(retry_after_secs, std::sync::atomic::Ordering::Relaxed);
             }
+            if let crate::witness::WitnessTrustError::WitnessTraceTooLargeForReview {
+                windows_needed,
+                windows_allowed,
+            } = e
+            {
+                *self
+                    .last_witness_review_limits
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some((windows_needed, windows_allowed));
+            }
             e.refusal_label()
         })?;
 
@@ -1845,7 +1861,14 @@ impl<'a> SubmitContext<'a> {
                         reason_label: label.to_string(),
                     }));
                 }
-                Ok(Err(refused(label, &transcript.session_hash)))
+                let mut outcome = refused(label, &transcript.session_hash);
+                if label
+                    == trace_commons_protocol::witness_refusal::WITNESS_TRACE_TOO_LARGE_FOR_REVIEW
+                    && let SubmitOutcome::Refused { review_limits, .. } = &mut outcome
+                {
+                    *review_limits = self.last_witness_review_limits();
+                }
+                Ok(Err(outcome))
             }
         }
     }
@@ -1870,17 +1893,17 @@ impl<'a> SubmitContext<'a> {
         self.last_receipt_shipped = ReceiptShipped::NoCall;
         self.last_witness_retry_after
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .last_witness_review_limits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         let Some(settings) = self.cfg.witness.clone() else {
             return Ok(WitnessForPin::Outcome(refused(
                 "witness-not-configured",
                 &transcript.session_hash,
             )));
         };
-        let redactor = match build_redactor_with(
-            &self.effective_cfg,
-            transcript.cwd.as_deref(),
-            self.near_ai.clone(),
-        ) {
+        let redactor = match build_redactor(transcript.cwd.as_deref()) {
             Ok(r) => r,
             Err(_) => {
                 return Ok(WitnessForPin::Outcome(refused(
@@ -1990,6 +2013,17 @@ impl<'a> SubmitContext<'a> {
         self.upload_provenance = Some((approved_unattended, approved_verdict));
     }
 
+    /// The counts the witness gave when it refused the most recent
+    /// submission as too large to review, `(windows_needed,
+    /// windows_allowed)`, or `None` if it did not.
+    #[must_use]
+    pub fn last_witness_review_limits(&self) -> Option<(u64, u64)> {
+        *self
+            .last_witness_review_limits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The delay, in seconds, a saturated witness asked for on the most
     /// recent submission, or `None` if the witness was not saturated.
     /// Meaningful immediately after a submission returns `Failed` with
@@ -2010,6 +2044,19 @@ impl<'a> SubmitContext<'a> {
     pub fn last_unavailable_retry_after(&self) -> Option<u32> {
         Some(
             self.last_unavailable_retry_after
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+        .filter(|secs| *secs > 0)
+    }
+
+    /// The wait, in seconds, ingest named for a spent account allowance on
+    /// the most recent submission, or `None` if it named none or did not
+    /// refuse it so. Meaningful immediately after a submission returns
+    /// `Failed` with `account_limit_reached`.
+    #[must_use]
+    pub fn last_account_limit_retry_after(&self) -> Option<u32> {
+        Some(
+            self.last_account_limit_retry_after
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
         .filter(|secs| *secs > 0)
@@ -2079,9 +2126,15 @@ impl<'a> SubmitContext<'a> {
         self.last_sent_witness = None;
         self.last_witness_retry_after
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .last_witness_review_limits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         self.last_rate_limit_retry_after
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.last_unavailable_retry_after
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.last_account_limit_retry_after
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.last_ingest_send_at = None;
         let opts = self.opts;
@@ -2153,11 +2206,7 @@ impl<'a> SubmitContext<'a> {
         let redactor = if opts.unenrolled_preview {
             build_deterministic_preview_redactor(transcript.cwd.as_deref())
         } else {
-            match build_redactor_with(
-                &self.effective_cfg,
-                transcript.cwd.as_deref(),
-                self.near_ai.clone(),
-            ) {
+            match build_redactor(transcript.cwd.as_deref()) {
                 Ok(r) => r,
                 Err(_) => {
                     return Ok(refused("pii-filter-unavailable", &transcript.session_hash));
@@ -2300,15 +2349,6 @@ impl<'a> SubmitContext<'a> {
             }
         };
 
-        if !self.near_ai_notice_recorded
-            && self.effective_cfg.pii_filter.as_deref() == Some("near-ai")
-        {
-            self.store
-                .ensure_near_ai_notice_shown()
-                .map_err(|_| SubmitPreconditionFailure(PRECONDITION_NEAR_AI_NOTICE_UNRECORDED))?;
-            self.near_ai_notice_recorded = true;
-        }
-
         let size = match envelope_size_ok(&envelope, envelope_limit) {
             Ok(s) => s,
             Err(_) => {
@@ -2449,6 +2489,11 @@ impl<'a> SubmitContext<'a> {
                         uploaded_bytes,
                     };
                     self.store.append_receipt(&receipt)?;
+                    crate::daemon::first_trace::observe_for_config(
+                        self.store,
+                        self.cfg,
+                        std::iter::once(receipt.submitted_at),
+                    );
                     self.receipts.push(receipt);
                     return Ok(SubmitOutcome::Submitted {
                         submission_id: envelope.submission_id,
@@ -2468,6 +2513,7 @@ impl<'a> SubmitContext<'a> {
             .ok_or(SubmitPreconditionFailure(PRECONDITION_NOT_LOGGED_IN))?;
         let mut rate_limit_retry_after = None;
         let mut unavailable_retry_after = None;
+        let mut account_limit_retry_after = None;
         self.last_ingest_send_at = Some(Utc::now());
         let uploaded = upload_with_retry(
             self.cfg,
@@ -2479,9 +2525,14 @@ impl<'a> SubmitContext<'a> {
             witnessed.as_ref(),
             &mut rate_limit_retry_after,
             &mut unavailable_retry_after,
+            &mut account_limit_retry_after,
             envelope_limit,
         )
         .await;
+        if let Some(seconds) = account_limit_retry_after {
+            self.last_account_limit_retry_after
+                .store(seconds, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(seconds) = rate_limit_retry_after {
             self.last_rate_limit_retry_after
                 .store(seconds, std::sync::atomic::Ordering::Relaxed);
@@ -2504,6 +2555,11 @@ impl<'a> SubmitContext<'a> {
                 };
                 match self.store.append_receipt(&r) {
                     Ok(()) => {
+                        crate::daemon::first_trace::observe_for_config(
+                            self.store,
+                            self.cfg,
+                            std::iter::once(r.submitted_at),
+                        );
                         self.receipts.push(r);
                         Ok(SubmitOutcome::Submitted {
                             submission_id: envelope.submission_id,
@@ -3180,17 +3236,6 @@ fn residual_scan_error_outcome(
     Err(error)
 }
 
-/// `cfg` with `opts.pii_filter` overriding `cfg.pii_filter` when set.
-fn effective_config(cfg: &ContributorConfig, opts: &SubmitOptions) -> ContributorConfig {
-    let mut c = cfg.clone();
-    if opts.unenrolled_preview {
-        c.pii_filter = None;
-    } else if opts.pii_filter.is_some() {
-        c.pii_filter = opts.pii_filter.clone();
-    }
-    c
-}
-
 async fn mint_claim(
     issuer: &IssuerClient,
     cfg: &ContributorConfig,
@@ -3402,6 +3447,9 @@ async fn upload_with_retry(
     // Written with the wait a `503` asked for (`Retry-After` or the body's
     // `retry_after_seconds`), clamped like the rate limit's.
     unavailable_retry_after: &mut Option<u32>,
+    // Written with the wait ingest named when it refused the upload with
+    // `account_limit_reached`, unclamped; left `None` when it named none.
+    account_limit_retry_after: &mut Option<u32>,
     // The state directory's envelope limit (`ConfigStore::envelope_limit_bytes`).
     envelope_limit: usize,
 ) -> std::result::Result<TraceSubmissionReceipt, String> {
@@ -3502,6 +3550,9 @@ async fn upload_with_retry(
                 // constant for the variant that was recognised, never the
                 // string the server sent.
                 if let Some(refusal) = admission_refusal(&e) {
+                    if refusal == AdmissionRefusal::AccountLimitReached {
+                        *account_limit_retry_after = account_limit_retry_hint(&e, Utc::now());
+                    }
                     return Err(refusal.label().to_string());
                 }
                 // Sending too fast is not a verdict on the session. The
@@ -3556,6 +3607,24 @@ fn admission_refusal(e: &OcError) -> Option<AdmissionRefusal> {
         }
         _ => None,
     }
+}
+
+/// The wait ingest named on an `account_limit_reached` refusal: the body's
+/// `retry_after_seconds`, else `Retry-After`. `None` for none or zero, which
+/// is what ingest sends when the allowance has no reset. Unclamped.
+fn account_limit_retry_hint(e: &OcError, now: DateTime<Utc>) -> Option<u32> {
+    let OcError::ServerLabel {
+        body, retry_after, ..
+    } = e
+    else {
+        return None;
+    };
+    crate::retry_jitter::server_retry_after(
+        body_retry_after_seconds(body),
+        retry_after.as_deref(),
+        now,
+    )
+    .filter(|secs| *secs > 0)
 }
 
 /// The seconds to wait if this error is ingest's per-principal upload rate
@@ -3976,6 +4045,52 @@ mod tests {
         );
     }
 
+    /// The wait ingest names on `account_limit_reached` is read from the
+    /// body, else `Retry-After`, unclamped; none (an allowance with no
+    /// reset) or zero is no hint.
+    #[test]
+    fn an_account_limit_refusal_carries_its_wait() {
+        let now = Utc::now();
+        let refusal = |body: &str, header: Option<&str>| OcError::ServerLabel {
+            url: "http://127.0.0.1/v1/traces".into(),
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            label: "account_limit_reached".into(),
+            body: body.into(),
+            retry_after: header.map(str::to_string),
+        };
+        assert_eq!(
+            account_limit_retry_hint(
+                &refusal(
+                    r#"{"error":"account_limit_reached","retry_after_seconds":172800}"#,
+                    Some("5")
+                ),
+                now
+            ),
+            Some(172_800)
+        );
+        assert_eq!(
+            account_limit_retry_hint(
+                &refusal(r#"{"error":"account_limit_reached"}"#, Some("120")),
+                now
+            ),
+            Some(120)
+        );
+        assert_eq!(
+            account_limit_retry_hint(&refusal(r#"{"error":"account_limit_reached"}"#, None), now),
+            None
+        );
+        assert_eq!(
+            account_limit_retry_hint(
+                &refusal(
+                    r#"{"error":"account_limit_reached","retry_after_seconds":0}"#,
+                    None
+                ),
+                now
+            ),
+            None
+        );
+    }
+
     #[test]
     fn admission_projection_omits_unsigned_history_but_preserves_submission_identity() {
         let cfg = crate::commands::unenrolled_preview_config();
@@ -4057,7 +4172,6 @@ mod tests {
     fn review_options() -> SubmitOptions {
         SubmitOptions {
             dry_run: false,
-            pii_filter: None,
             no_reasoning: false,
             machine_readable: true,
             unenrolled_preview: false,
@@ -4096,7 +4210,7 @@ mod tests {
             signing_address: signer,
             expected_measurements: vec![format!("mrtd={}", "aa".repeat(48))],
         });
-        let fingerprint = crate::daemon::preview::input_fingerprint(cfg, None, false);
+        let fingerprint = crate::daemon::preview::input_fingerprint(cfg, false);
         let artifact = crate::daemon::approved_envelope::WitnessReviewArtifact::new(
             response,
             transcript.session_hash.clone(),
@@ -4124,7 +4238,7 @@ mod tests {
             original.response().envelope_bytes.clone(),
             &anchor,
         );
-        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, None, false);
+        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, false);
         let artifact = crate::daemon::approved_envelope::WitnessReviewArtifact::new(
             response.clone(),
             transcript.session_hash.clone(),
@@ -4200,7 +4314,7 @@ mod tests {
             )
             .unwrap();
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         context
             .use_approved_witness(restored.response().clone())
             .unwrap();
@@ -4275,10 +4389,10 @@ mod tests {
         };
         publish(&document);
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         // Also model a concurrent queued operation that has not loaded the
         // first operation's eventual receipt. Policy must still be rechecked.
-        let mut concurrent = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut concurrent = SubmitContext::new(&store, &cfg, &opts).unwrap();
         context
             .use_approved_witness(artifact.response().clone())
             .unwrap();
@@ -4320,7 +4434,7 @@ mod tests {
         let device = DeviceIdentity::load_or_generate(&store).unwrap();
         let mut cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
         let (transcript, artifact) = reviewed_fixture(&mut cfg).await;
-        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, None, false);
+        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, false);
         artifact
             .validate(
                 &cfg,
@@ -4338,7 +4452,7 @@ mod tests {
             .unwrap();
         assert_eq!(artifact.digest().unwrap(), restored.digest().unwrap());
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         context
             .use_approved_witness(restored.response().clone())
             .unwrap();
@@ -4375,7 +4489,7 @@ mod tests {
         let mut cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
         let (transcript, artifact) = reviewed_fixture(&mut cfg).await;
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         context
             .use_approved_witness(artifact.response().clone())
             .unwrap();
@@ -4402,7 +4516,7 @@ mod tests {
         let mut cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
         let (transcript, artifact) = reviewed_fixture(&mut cfg).await;
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         context
             .use_approved_witness(artifact.response().clone())
             .unwrap();
@@ -4422,7 +4536,7 @@ mod tests {
             &device.device_key_id,
         );
         let (transcript, artifact) = reviewed_fixture(&mut cfg).await;
-        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, None, false);
+        let fingerprint = crate::daemon::preview::input_fingerprint(&cfg, false);
         assert!(
             artifact
                 .validate(
@@ -4784,7 +4898,6 @@ mod tests {
             user_subject: "alice".into(),
             device_key_id: device_key_id.into(),
             consent_scopes: vec!["debugging_evaluation".into(), "model_training".into()],
-            pii_filter: None,
             allowed_hosts: None,
             display_handle: None,
             public_bio: None,
@@ -4806,6 +4919,8 @@ mod tests {
         let fetch = [
             "witness_timeout",
             "witness_unreachable",
+            "witness_classifier_unavailable",
+            "witness_redaction_failed",
             "witness_attestation_unavailable",
             "witness_collateral_unavailable",
         ];
@@ -4849,24 +4964,35 @@ mod tests {
         let ingest = spawn(stub_ingest(uploads.clone())).await;
         let (_dir, store) = crate::config::tests_support::temp_store();
         let device = DeviceIdentity::load_or_generate(&store).unwrap();
-        let mut cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
-        cfg.pii_filter = Some("near-ai".into());
-        let near_ai = NearAiSettings {
-            api_key: "test-key".into(),
-            base_url: Some(classifier),
-            model: None,
-        };
+        let cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
+        // The client attaches no filter of its own; this one stands in for
+        // an environment-attached (sidecar or self-hosted) filter, keyed to a
+        // transcript directory no other test uses.
+        let cwd = "/Users/testuser/code/transient-filter-failure";
+        crate::envelope::test_filter_hook::attach_http_classifier_for_cwd(cwd, classifier);
+        let root = tempfile::tempdir().unwrap();
+        let project = root
+            .path()
+            .join("-Users-testuser-code-transient-filter-failure");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("9c9c9c9c-9c9c-9c9c-9c9c-9c9c9c9c9c9c.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"fix the parser please\"}},\
+                 \"cwd\":\"{cwd}\",\"timestamp\":\"2026-08-08T10:00:00Z\",\"version\":\"2.0.1\",\
+                 \"sessionId\":\"9c9c9c9c-9c9c-9c9c-9c9c-9c9c9c9c9c9c\",\"uuid\":\"a1\"}}\n"
+            ),
+        )
+        .unwrap();
+        let source = crate::source::claude_code::ClaudeCodeSource::new(root.path().to_path_buf());
+        let reference = source.discover().unwrap().remove(0);
         let opts = review_options();
-        let mut context = SubmitContext::new(&store, &cfg, &opts, Some(near_ai)).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         // Model an already-passed canary so this test reaches the per-session
         // classifier failure, rather than the separate canary precondition.
         context.canary_checked = true;
-        let (source, reference) = fixture_selection().remove(0);
 
-        let outcome = context
-            .submit_one(source.as_ref(), &reference)
-            .await
-            .unwrap();
+        let outcome = context.submit_one(&source, &reference).await.unwrap();
 
         assert!(
             matches!(outcome, SubmitOutcome::Failed { reason_label } if reason_label == "privacy-filter-transient"),
@@ -4890,7 +5016,7 @@ mod tests {
         let redactor = if unenrolled_preview {
             build_deterministic_preview_redactor(transcript.cwd.as_deref())
         } else {
-            build_redactor_with(cfg, transcript.cwd.as_deref(), None).unwrap()
+            build_redactor(transcript.cwd.as_deref()).unwrap()
         };
         let now = DateTime::parse_from_rfc3339("2026-07-31T12:00:00Z")
             .unwrap()
@@ -4924,7 +5050,6 @@ mod tests {
             user_subject: "alice".into(),
             device_key_id: "sha256:enrolled".into(),
             consent_scopes: vec!["debugging_evaluation".into()],
-            pii_filter: None,
             allowed_hosts: None,
             display_handle: None,
             public_bio: None,
@@ -5111,7 +5236,9 @@ mod tests {
                 session_ref,
                 size_bytes,
                 limit_bytes,
+                review_limits,
             } => {
+                assert_eq!(review_limits, None);
                 assert_eq!(reason_label, "session-too-large");
                 assert_eq!(session_ref, "sha256:abc");
                 assert_eq!(size_bytes, Some(MAX_ENVELOPE_BYTES + 1));
@@ -5378,7 +5505,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
 
@@ -5455,7 +5582,7 @@ mod tests {
             "the fixture must actually differ, or this test proves nothing"
         );
 
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let outcome = ctx.submit_loaded(verified).await.unwrap();
         assert!(
             matches!(outcome, SubmitOutcome::Submitted { .. }),
@@ -5494,7 +5621,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.set_upload_provenance(false, Some("worked".to_string()));
         let (source, session_ref) = fixture_selection().remove(0);
 
@@ -5528,7 +5655,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.set_upload_provenance(true, None);
         let (source, session_ref) = fixture_selection().remove(0);
 
@@ -5564,7 +5691,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
 
         let trajectory_dir = tempfile::tempdir().unwrap();
         write_test_trajectory(&trajectory_dir.path().join("a.json"), "first session");
@@ -5605,7 +5732,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let (source, session_ref) = fixture_selection().remove(0);
 
         let outcome = ctx.submit_one(source.as_ref(), &session_ref).await.unwrap();
@@ -5643,7 +5770,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
 
@@ -5941,32 +6068,6 @@ mod tests {
         assert!(matches!(outcomes[0], SubmitOutcome::Submitted { .. }));
         assert_eq!(received.lock().unwrap().len(), 0);
         assert!(store.load_receipts().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn failed_filter_construction_does_not_write_notice_marker() {
-        let issuer = spawn(stub_issuer()).await;
-        let ingest = spawn(stub_ingest(Arc::new(Mutex::new(Vec::new())))).await;
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::config::ConfigStore::open(dir.path().to_path_buf()).unwrap();
-        let device = crate::identity::DeviceIdentity::load_or_generate(&store).unwrap();
-        let cfg = cfg_for(&issuer, &ingest, &device.device_key_id);
-        assert!(!store.dir().join("near-ai-notice-shown").exists());
-
-        let opts = SubmitOptions {
-            dry_run: true,
-            pii_filter: Some("near-ai".to_string()),
-            ..Default::default()
-        };
-        let outcomes = submit_sessions(&store, &cfg, fixture_selection(), &opts)
-            .await
-            .unwrap();
-        assert!(matches!(
-            &outcomes[0],
-            SubmitOutcome::Refused { reason_label, .. }
-                if reason_label == "pii-filter-unavailable"
-        ));
-        assert!(!store.dir().join("near-ai-notice-shown").exists());
     }
 
     /// Grants strictly less than requested: config asks for
@@ -6802,7 +6903,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
         ctx.submit_one(source.as_ref(), session_ref).await.unwrap()
@@ -6927,7 +7028,7 @@ mod tests {
             cfg.witness.as_mut().unwrap().admission_evidence = true;
             cfg.inference_receipt_endpoint = None;
             let options = review_options();
-            let mut context = SubmitContext::new(&store, &cfg, &options, None).unwrap();
+            let mut context = SubmitContext::new(&store, &cfg, &options).unwrap();
             context.witness_override = Some((
                 witnessed,
                 InferenceAttestationRecord::uncertified(inference_record::REASON_NO_ATTESTED_CALL),
@@ -6982,14 +7083,13 @@ mod tests {
         });
         let opts = SubmitOptions {
             dry_run: false,
-            pii_filter: None,
             no_reasoning: false,
             machine_readable: true,
             unenrolled_preview: false,
             remediate_quarantined: false,
             verdict: None,
         };
-        let mut context = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut context = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let selection = fixture_selection();
         let (source, reference) = &selection[0];
         let mut transcript = source.load(reference).unwrap();
@@ -7027,14 +7127,13 @@ mod tests {
         cfg.witness = Some(settings.clone());
         let opts = SubmitOptions {
             dry_run: false,
-            pii_filter: None,
             no_reasoning: false,
             machine_readable: true,
             unenrolled_preview: false,
             remediate_quarantined: false,
             verdict: None,
         };
-        let ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let selection = fixture_selection();
         let (source, reference) = &selection[0];
         let transcript = source.load(reference).unwrap();
@@ -7145,7 +7244,7 @@ mod tests {
                 url: format!("http://{witness_address}"),
                 ..pinned_witness()
             };
-            let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+            let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
             ctx.receipt_override = Some(stand_in_receipt());
             labels.push(
                 ctx.witness_envelope(&settings, raw.clone(), Some(&call), &token, Utc::now())
@@ -7182,7 +7281,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let (call, _dir) = receipt_fixture_call();
 
         assert!(
@@ -7216,7 +7315,7 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let (call, _dir) = receipt_fixture_call();
 
         assert!(
@@ -7295,14 +7394,14 @@ mod tests {
             machine_readable: true,
             ..Default::default()
         };
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
 
         // An envelope built locally, as the previous release's preview would
         // have left in the queue.
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
         let transcript = source.load(session_ref).unwrap();
-        let redactor = build_redactor_with(&cfg, transcript.cwd.as_deref(), None).unwrap();
+        let redactor = build_redactor(transcript.cwd.as_deref()).unwrap();
         let raw = build_raw_contribution_with_verdict(&transcript, &cfg, Utc::now(), None);
         let approved = redact_to_envelope(&redactor, raw).await.unwrap();
         ctx.use_approved_envelope(Some(approved));
@@ -7327,7 +7426,6 @@ mod tests {
             "user_subject": "alice",
             "device_key_id": "device-1",
             "consent_scopes": ["debugging_evaluation"],
-            "pii_filter": serde_json::Value::Null,
             "allowed_hosts": serde_json::Value::Null,
         });
         let cfg: ContributorConfig = serde_json::from_value(previous_release)
@@ -7377,7 +7475,7 @@ mod tests {
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
         let transcript = source.load(session_ref).unwrap();
-        let redactor = build_redactor_with(&cfg, transcript.cwd.as_deref(), None).unwrap();
+        let redactor = build_redactor(transcript.cwd.as_deref()).unwrap();
         let raw = build_raw_contribution_with_verdict(&transcript, &cfg, Utc::now(), None);
         let mut envelope = redact_to_envelope(&redactor, raw).await.unwrap();
 
@@ -7628,7 +7726,7 @@ mod tests {
             state: crate::daemon::queue::QueueState::Approved,
             approved_unattended: true,
             approved_scopes: Some(cfg.consent_scopes.clone()),
-            approved_inputs: Some(crate::daemon::preview::input_fingerprint(cfg, None, false)),
+            approved_inputs: Some(crate::daemon::preview::input_fingerprint(cfg, false)),
             ..Default::default()
         }
     }
@@ -7667,7 +7765,7 @@ mod tests {
         assert!(!opts.dry_run);
         let mut state = crate::daemon::state::DaemonState::new();
         let mut health = crate::daemon::health::HealthState::default();
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let decision = tokio::time::timeout(
             std::time::Duration::from_secs(60),
             Uploader {
@@ -7859,7 +7957,7 @@ mod tests {
         let opts = review_options();
         let mut state = crate::daemon::state::DaemonState::new();
         let mut health = crate::daemon::health::HealthState::default();
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.witness_refusals
             .lock()
             .unwrap()
@@ -7904,7 +8002,7 @@ mod tests {
         let opts = review_options();
         let mut state = crate::daemon::state::DaemonState::new();
         let mut health = crate::daemon::health::HealthState::default();
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.witness_refusals
             .lock()
             .unwrap()
@@ -7946,7 +8044,7 @@ mod tests {
         let mut state = crate::daemon::state::DaemonState::new();
         let mut health = crate::daemon::health::HealthState::default();
 
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.witness_override = Some((
             witnessed.clone(),
             InferenceAttestationRecord::uncertified(inference_record::REASON_BODIES_WITHHELD),
@@ -8003,7 +8101,7 @@ mod tests {
 
         // No stand-in this time: had the upload not used the pinned review,
         // it would have tried a witness that does not exist and refused.
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         let decision = Uploader {
             ctx: &mut ctx,
             store: &store,
@@ -8180,7 +8278,7 @@ mod tests {
         let mut state = crate::daemon::state::DaemonState::new();
         let mut health = crate::daemon::health::HealthState::default();
 
-        let mut ctx = SubmitContext::new(&store, &cfg, &opts, None).unwrap();
+        let mut ctx = SubmitContext::new(&store, &cfg, &opts).unwrap();
         ctx.witness_override = Some((
             witnessed.clone(),
             InferenceAttestationRecord::uncertified(inference_record::REASON_BODIES_WITHHELD),
@@ -8605,6 +8703,7 @@ mod tests {
             witnessed,
             &mut None,
             &mut None,
+            &mut None,
             MAX_ENVELOPE_BYTES,
         )
         .await;
@@ -8616,7 +8715,7 @@ mod tests {
         let selection = fixture_selection();
         let (source, session_ref) = &selection[0];
         let transcript = source.load(session_ref).unwrap();
-        let redactor = build_redactor_with(cfg, transcript.cwd.as_deref(), None).unwrap();
+        let redactor = build_redactor(transcript.cwd.as_deref()).unwrap();
         let raw = build_raw_contribution_with_verdict(&transcript, cfg, Utc::now(), None);
         redact_to_envelope(&redactor, raw).await.unwrap()
     }
@@ -8824,6 +8923,7 @@ pub fn outcomes_to_json(
                     session_ref,
                     size_bytes,
                     limit_bytes,
+                    ..
                 } => serde_json::json!({
                     "outcome": "refused",
                     "reason": reason_label,

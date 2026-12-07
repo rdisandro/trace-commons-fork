@@ -55,4 +55,120 @@ public enum BalanceArrival {
         steps.append(toNanos)
         return steps
     }
+
+    /// Tracks credit arrivals for the Dock and menu-bar icon animations.
+    ///
+    /// Every real increase in Trace Commons `credit_final` or NEAR AI
+    /// `received_total_nanos` is celebrated. The baseline is saved per account
+    /// (`save(forScope:in:)`), so credit that arrived while the app was closed
+    /// or signed out plays once on the next reading. An account's first
+    /// reading only sets its baseline, a transient unavailable reading (`nil`)
+    /// preserves it, and a smaller total moves it down silently. Tracking
+    /// `credit_final` keeps the animations working without a NEAR AI sign-in.
+    public struct Tracker: Equatable, Sendable {
+        public private(set) var lastReceivedNanos: Int64?
+        public private(set) var lastCreditFinal: Double?
+
+        /// The smallest `credit_final` change that counts as an arrival.
+        /// The daemon sums single-precision values, so re-reading an unchanged
+        /// total can differ in its last digits.
+        static let creditNoiseFloor: Double = 0.001
+
+        /// `UserDefaults` key for the saved baseline. Holds the account's
+        /// hashed scope and its two totals.
+        public static let baselineKey = "CreditIconArrivalBaseline"
+        private static let scopeField = "scope"
+        private static let receivedField = "received_nanos"
+        private static let creditField = "credit_final"
+
+        public init(lastReceivedNanos: Int64? = nil, lastCreditFinal: Double? = nil) {
+            self.lastReceivedNanos = lastReceivedNanos
+            self.lastCreditFinal = lastCreditFinal
+        }
+
+        /// The baseline saved for `scope`, or an empty tracker when there is
+        /// no scope or the saved baseline belongs to another account.
+        public static func stored(forScope scope: String?, in defaults: UserDefaults = .standard) -> Tracker {
+            guard let scope,
+                  let saved = defaults.dictionary(forKey: baselineKey),
+                  saved[scopeField] as? String == scope
+            else { return Tracker() }
+            return Tracker(
+                lastReceivedNanos: (saved[receivedField] as? String).flatMap(Int64.init),
+                lastCreditFinal: (saved[creditField] as? Double).flatMap { $0.isFinite ? $0 : nil }
+            )
+        }
+
+        /// Saves this baseline for `scope`. Without a scope nothing is saved:
+        /// there is no account to attribute it to.
+        public func save(forScope scope: String?, in defaults: UserDefaults = .standard) {
+            guard let scope else { return }
+            var saved: [String: Any] = [Self.scopeField: scope]
+            if let lastReceivedNanos { saved[Self.receivedField] = String(lastReceivedNanos) }
+            if let lastCreditFinal { saved[Self.creditField] = lastCreditFinal }
+            defaults.set(saved, forKey: Self.baselineKey)
+        }
+
+        /// Records `receivedTotalNanos` and returns `true` when it is larger
+        /// than the baseline.
+        public mutating func observe(_ receivedTotalNanos: Int64?) -> Bool {
+            guard let now = receivedTotalNanos else { return false }
+            guard let before = lastReceivedNanos else {
+                lastReceivedNanos = now
+                return false
+            }
+            guard now != before else { return false }
+            lastReceivedNanos = now
+            return now > before
+        }
+
+        /// Records Trace Commons settled `credit_final` from `history_rollup`
+        /// and returns `true` when it rose by more than rounding noise.
+        public mutating func observeCreditFinal(_ creditFinal: Double?) -> Bool {
+            guard let now = creditFinal, now.isFinite else { return false }
+            guard let before = lastCreditFinal else {
+                lastCreditFinal = now
+                return false
+            }
+            guard abs(now - before) >= Self.creditNoiseFloor else { return false }
+            lastCreditFinal = now
+            return now > before
+        }
+    }
+
+    /// Frame timing for the Dock and menu-bar icon credit-arrival animations.
+    /// Pure, so both surfaces share one schedule and tests can assert it
+    /// without sleeping.
+    public enum IconAnimation {
+        /// UserDefaults key for Settings > General's toggle. Defaults to `true`
+        /// (enabled) when unset.
+        public static let preferenceKey = "CreditIconAnimationEnabled"
+
+        /// Whether the Dock and menu-bar icon animations are enabled in `defaults`.
+        public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+            (defaults.object(forKey: preferenceKey) as? Bool) ?? true
+        }
+
+        /// Matches `GlassCoinBurst.duration`.
+        public static let duration: Double = 1.7
+        /// Frame rate for bitmap-rendered icon animations (menu bar + Dock).
+        public static let framesPerSecond: Double = 24
+        /// Still moment held under Reduce Motion, matching `GlassCoinBurst.stillAt`.
+        public static let stillAt: Double = 0.45
+        /// How long the still frame stays under Reduce Motion, matching
+        /// `BalanceArrivalFlourish.hold`.
+        public static let reduceMotionHold: Duration = .milliseconds(1600)
+
+        /// Interval between frames when animating.
+        public static var frameInterval: Duration {
+            .milliseconds(Int((1000.0 / framesPerSecond).rounded()))
+        }
+
+        /// Elapsed timestamps (in seconds) to render for one celebration.
+        public static func frameTimes(reduceMotion: Bool) -> [Double] {
+            if reduceMotion { return [stillAt] }
+            let count = max(1, Int((duration * framesPerSecond).rounded(.up)))
+            return (0..<count).map { Double($0) / framesPerSecond }
+        }
+    }
 }

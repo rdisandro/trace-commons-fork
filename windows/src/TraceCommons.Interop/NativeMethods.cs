@@ -37,7 +37,7 @@ namespace TraceCommons.Interop;
 ///    and is absolute: owned means returned <c>char*</c>, borrowed means
 ///    <c>const char*</c> and lives until its owning handle is freed.
 /// </summary>
-internal static class NativeMethods
+internal static partial class NativeMethods
 {
     // Windows activation argument parsing; these are OS imports, not C ABI exports.
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -155,6 +155,37 @@ internal static class NativeMethods
     internal static extern ulong tc_subscribe(IntPtr handle, TcEventCallback cb, IntPtr ctx);
 
     /// <summary>
+    /// tc_subscribe, declaring the opt-in events this subscriber can draw
+    /// (<c>subscribe</c>'s <c>accepts</c>) as a borrowed JSON array of names;
+    /// the window declares <c>feature_flags_changed</c>, as the Mac does
+    /// (AppModel.swift:1859), and <c>reengage_due</c> while it can show one.
+    /// Null declares none and is exactly tc_subscribe. Lifetime rules are tc_subscribe's.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ulong tc_subscribe_with_accepts(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? acceptsJson,
+        TcEventCallback cb,
+        IntPtr ctx);
+
+    /// <summary>
+    /// This build's immutable feature identity (schema, environment and
+    /// profile digest) as an owned JSON object. A daemon snapshot of another
+    /// build is not used (<c>FeatureFlagGate</c>). NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_feature_profile_json();
+
+    /// <summary>
+    /// Can this process reach the Cloud credential store (on Windows, the
+    /// Credential Manager)? 0 reachable, 1 unentitled (macOS only), 2
+    /// otherwise. Reads a reference that was never stored and writes nothing.
+    /// See <see cref="CredentialStoreCheck"/>.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int tc_credential_store_self_check();
+
+    /// <summary>
     /// The ABI's only real barrier: blocks until the callback is guaranteed
     /// not to fire again. Returns void and REFUSES SILENTLY when called from a
     /// thread inside any tokio runtime context, so callers must compare
@@ -218,6 +249,87 @@ internal static class NativeMethods
     /// </summary>
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void tc_preview_free(IntPtr preview);
+
+    // ---- W21 and W22: History detail, public runs, the preview's turns ----
+    // One block, so the slices' bindings sit together (Mac: TCPublicRun.swift,
+    // TCDaemon.swift:351-362, TCCoreCopy.swift:41-52).
+
+    /// <summary>
+    /// The turn index over an open preview's redacted body
+    /// (<c>{entry_id, body_digest, envelope_digest, turn_count, turns}</c>),
+    /// anchored to <paramref name="bodyDigest"/>: <c>sha256:</c> and lowercase
+    /// hex over the exact UTF-8 bytes of the body on screen. Owned; NULL with
+    /// <paramref name="err"/> set (owned too) on failure.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_preview_turns_json(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string entryId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string bodyDigest,
+        out IntPtr err);
+
+    /// <summary>
+    /// The preview's removed-summary panel (<c>redaction_summary::summary_copy</c>):
+    /// <c>{"removed": [row], "still_present": [row]}</c>. Owned; NULL for an
+    /// unreadable <paramref name="redactionsJson"/> and on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_redaction_summary_json(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? redactionsJson,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? distinctJson);
+
+    /// <summary>
+    /// Every fixed word on owned session detail and reviewed publication, as
+    /// one owned JSON object. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_public_run_copy();
+
+    /// <summary>
+    /// Validates and normalizes the publication editor's input through the
+    /// shared Rust protocol: an owned <c>{draft}</c> or <c>{error}</c> object.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_public_run_validate_editor(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? inputJson);
+
+    /// <summary>The sentence for a <c>history_detail</c> error label. Owned.</summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_session_detail_error_line(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label);
+
+    /// <summary>The sentence for a publish or unpublish error label. Owned.</summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_public_run_error_line(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label);
+
+    /// <summary>
+    /// Every fixed word on the correction-derived skill surface, as one owned
+    /// JSON object (<c>TCSkillLearning.copyJSON</c>). NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_skill_learning_copy();
+
+    /// <summary>
+    /// Validates a skill editor payload with the Rust contract: validity, a
+    /// fixed error label, character counts and limits, never the draft. Owned.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_skill_draft_validate(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? inputJson);
+
+    /// <summary>The sentence for a skill-learning daemon error label. Owned.</summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_skill_learning_error_line(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label);
+
+    /// <summary>
+    /// The words for adding Train coding models to traces already sent, as
+    /// one owned JSON object (<c>TCConsentCopy.sentTracesTrainingCopyJSON</c>).
+    /// NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_sent_traces_training_copy_json();
 
     /// <summary>
     /// Describes the session stores on this machine, so the roots screen can
@@ -337,6 +449,21 @@ internal static class NativeMethods
     internal static extern IntPtr tc_account_change_copy_json();
 
     /// <summary>
+    /// The health banner's words for <paramref name="label"/>
+    /// (<c>health_copy::health_copy_for_label</c>), as an owned JSON object
+    /// with <c>title</c>, <c>detail</c>, <c>action</c>, <c>action_kind</c>
+    /// and <c>severity</c>. <paramref name="reachable"/> is the caller's own
+    /// liveness fact; 0 asks for the core-down banner. Free it the way
+    /// <see cref="TakeOwnedString"/> does. NULL for nothing to show and on a
+    /// caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_health_copy_json(
+        int reachable,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label,
+        long maxQueueEntries);
+
+    /// <summary>
     /// The project-ignore confirmation's words for one project and its
     /// waiting count (<c>project_copy::ignore_project_copy</c>), as an owned
     /// JSON object with <c>title</c>, <c>body</c>, <c>button</c> and
@@ -396,6 +523,26 @@ internal static class NativeMethods
     internal static extern IntPtr tc_certificate_detail_copy();
 
     /// <summary>
+    /// What a shell says when something outside the daemon fails: the clipboard
+    /// would not take a copy, or the background service did not start for a
+    /// reason other than the lock another copy holds. Needs no handle. Owned
+    /// JSON with <c>clipboard_failed</c> and <c>daemon_start_failed</c>. NULL
+    /// only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_shell_failure_copy();
+
+    /// <summary>
+    /// The arming offer's words for one project
+    /// (<c>project_copy::arming_offer_copy</c>), as an owned JSON object.
+    /// NULL for a NULL label, and on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_arming_offer_copy_json(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string projectLabel,
+        uint count);
+
+    /// <summary>
     /// The notice for one element of <c>status.arming_rewordings</c> (K5),
     /// passed through as the daemon sent it, as an owned JSON object. NULL
     /// for an argument that is not a JSON object, and on a caught panic.
@@ -450,6 +597,24 @@ internal static class NativeMethods
     /// </summary>
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     internal static extern int tc_private_inference_state_tone(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? state);
+
+    /// <summary>
+    /// The menu's one word for a <c>private_inference_state</c> label
+    /// (<c>private_inference_copy::menu_state</c>); the Mac's Private AI dot
+    /// is drawn only where it is not empty. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    internal static extern IntPtr tc_private_inference_menu_word(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? state);
+
+    /// <summary>
+    /// The tone of the dot beside that word, a <c>TC_PRIVATE_INFERENCE_TONE_*</c>
+    /// value; the Mac draws every Private AI dot in this tone
+    /// (<c>PrivateInferenceIndicator.dot</c>). Never fails: neutral otherwise.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    internal static extern int tc_private_inference_menu_tone(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? state);
 
     /// <summary>
@@ -1192,6 +1357,42 @@ internal static class NativeMethods
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr tc_onboarding_copy();
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_first_run_copy_json();
+
+    // The first run's Terms step and Traces line (W7). tc_terms_document_json
+    // fetches the published terms (blocking; call off the UI thread) and sets
+    // *err to an owned label on failure; tc_first_run_estimate_line words the
+    // Traces line from {"traces": n, "earns_credit": b}, NULL for none. Both
+    // return owned strings; release with tc_string_free.
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_terms_document_json(out IntPtr err);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_first_run_estimate_line(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string request);
+
+    // What a folder picked with "add your tool" is (W7): an owned JSON array
+    // of tc_discover_sources rows, one per kind whose layout matches, [] for
+    // none; NULL for a non-UTF-8 path or a caught panic. Reads directory
+    // entries and metadata only. Release with tc_string_free.
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_describe_folder(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    // The Automatic path's disclosures (W7): the scrub sheet's sentences for
+    // the configuration in config_dir (NULL when unreadable), and whether the
+    // core lets the grant be asked for from what the person was shown
+    // ({ready, blockers, witness_signing_address}; NULL for unreadable
+    // progress). Owned strings; release with tc_string_free.
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_automatic_contribution_copy_json(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string configDir);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_flow1_grant_request_json(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string progressJson);
+
     // Owned JSON strings; release with tc_string_free.
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr tc_managed_tools_json();
@@ -1210,12 +1411,88 @@ internal static class NativeMethods
 
     /// <summary>
     /// The monitor's other screens' words
-    /// (<c>preview_copy::monitor_screens_copy</c>) as an owned JSON object.
-    /// This shell reads only <c>shell</c> from it today
+    /// (<c>preview_copy::monitor_screens_copy</c>) as an owned JSON object:
+    /// its top-level words and its <c>shell</c> table
     /// (<see cref="MonitorShellCopy"/>). NULL only on a caught panic.
     /// </summary>
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr tc_monitor_screens_copy_json();
+
+    /// <summary>
+    /// The compiled default Private AI campaign, as JSON
+    /// (<c>trace_commons.h</c>): Home's campaign hero, which shows the
+    /// compiled campaign only (owner decision W11-D3 (a)). Free with
+    /// <c>tc_string_free</c>.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_private_ai_campaign_json();
+
+    /// <summary>
+    /// The Windows app's own words (<c>preview_copy::windows_words_copy</c>)
+    /// as an owned JSON object: Settings' credit-arrival switch naming the
+    /// taskbar and tray. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_windows_words_copy_json();
+
+    /// <summary>
+    /// The app's name (<c>brand::APP_NAME</c>), for the titles of the windows
+    /// Alt-Tab and the taskbar name. Owned; NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_app_name();
+
+    /// <summary>
+    /// The label marking a staging build in the window's toolbar row
+    /// (<c>health_copy::window_label</c>): the core's word on staging, empty
+    /// on production. Owned; NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_channel_window_label();
+
+    /// <summary>
+    /// The shared Insights words (<c>insights::service::ui_copy</c>) as an
+    /// owned JSON object, without opening a store. The Insights tab's title is
+    /// its <c>title</c>, as on the Mac. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_insights_copy_json();
+
+    /// <summary>
+    /// The words the macOS shell used to write in Swift
+    /// (<c>shell_words_copy::shell_words_copy</c>) as an owned JSON object; the
+    /// window reads its <c>queue</c> table's close words for the undo card's
+    /// X. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_shell_words_copy_json();
+
+    /// <summary>
+    /// The core's nudge table (<c>nudge_copy</c>): every fixed nudge word,
+    /// key to text, as a JSON object, the Traces order control's words among
+    /// them (NudgeCopy.swift). Free with tc_string_free. NULL only on a
+    /// caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_nudge_copy_json();
+
+    /// <summary>
+    /// The digest switch's help for the schedule in
+    /// <paramref name="settingsJson"/> (<c>digest_interval_secs</c>,
+    /// <c>digest_schedule</c>), as <c>{"digest_help": ...}</c>. Free with
+    /// tc_string_free.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_nudge_digest_help_json(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? settingsJson);
+
+    /// <summary>
+    /// The glass monitor's Traces words (<c>preview_copy::monitor_traces_copy</c>)
+    /// as an owned JSON object; the window reads its <c>dismiss_action</c>,
+    /// the Mac's <c>coreDismissWord</c>. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_monitor_traces_copy_json();
 
     /// <summary>
     /// The decisions-owed badge's text (<c>preview_copy::decisions_owed_text</c>)
@@ -1226,16 +1503,31 @@ internal static class NativeMethods
     internal static extern IntPtr tc_decisions_owed_text(long decisionsOwed);
 
     /// <summary>
-    /// The quit prompt true for the process holding <paramref name="handle"/>
-    /// (<c>quit_copy::quit_prompt</c>), as an owned JSON object
-    /// <c>{role, title, body, confirm, cancel}</c>. The role is read off the
-    /// handle: <c>hosting</c> for a daemon run in this process,
-    /// <c>attached</c> for one another process runs, <c>unavailable</c> for
-    /// NULL, a handle that is not live, or a stopped daemon. NULL only on a
-    /// caught panic.
+    /// The quit prompt naming what quitting stops (quit_copy::quit_prompt):
+    /// {title, body, confirm, cancel}. NULL when both flags are 0 (no
+    /// prompt; callers do not ask then) or on a caught panic.
     /// </summary>
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern IntPtr tc_quit_prompt_json(IntPtr handle);
+    internal static extern IntPtr tc_quit_reason_prompt_json(int stopsCompute, int stopsPrivateAI);
+
+    /// <summary>
+    /// Gateway Chat words (<c>chat_copy::chat_copy</c>) as an owned JSON
+    /// object. Free with <see cref="tc_string_free"/>, which
+    /// <see cref="TakeOwnedString"/> does. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_chat_copy_json();
+
+    /// <summary>
+    /// One-line composer tier disclosure for <c>"near_ai"</c>,
+    /// <c>"external"</c> or <c>"incognito"</c> (<c>chat_copy::tier_disclosure</c>).
+    /// Unknown or NULL fails closed to the <c>"incognito"</c> line, which
+    /// claims the least. Owned; free with <see cref="tc_string_free"/>, which
+    /// <see cref="TakeOwnedString"/> does. NULL only on a caught panic.
+    /// </summary>
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr tc_chat_tier_disclosure_line(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? tier);
 
     /// <summary>
     /// The sentence for a <c>TC_WITNESS_STATE_*</c> value, as an owned char*.

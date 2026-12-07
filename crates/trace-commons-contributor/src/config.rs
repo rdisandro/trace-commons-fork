@@ -22,11 +22,16 @@ pub const CONTRIBUTOR_CONFIG_SCHEMA_VERSION: &str = "trace_commons.contributor_c
 pub(crate) const CONFIG_FILE: &str = "contributor.json";
 const DEVICE_KEY_FILE: &str = "device.pk8";
 const RECEIPTS_FILE: &str = "receipts.jsonl";
+/// The marker the retired NEAR AI first-use notice left once it had been
+/// shown. Nothing creates or reads it any more; `wipe()` still sweeps one an
+/// older build left, so logout leaves nothing behind.
 const NEAR_AI_NOTICE_MARKER_FILE: &str = "near-ai-notice-shown";
 
 /// Background-daemon state files. All live in the same 0700 directory as the
 /// device key and are removed by `wipe()`, so a logout cannot leave one
 /// contributor's auto-upload opt-ins in place for whoever enrolls next.
+/// Revocable Claude Desktop routing metadata; never contains inference keys.
+pub const DAEMON_CLAUDE_DESKTOP_CONNECTION_FILE: &str = "claude-desktop-connection.json";
 pub const DAEMON_SETTINGS_FILE: &str = "daemon-settings.json";
 /// Explicit CLI setup completion for one enrollment in this state directory.
 pub const DAEMON_SETUP_COMPLETION_FILE: &str = "daemon-setup-completion.json";
@@ -43,6 +48,17 @@ pub const DAEMON_AUDIT_FILE: &str = "daemon-audit.jsonl";
 /// unchanged trace is never read twice. Holds no path and no content.
 /// Deleted when the estimate switch is turned off; swept by `wipe()`.
 pub const DAEMON_SETTLEMENT_FEATURES_FILE: &str = "daemon-settlement-features.json";
+/// Local SQLite database for Gateway Chat threads, messages, attachments, and
+/// attestation receipts (`0600`, WAL mode). Swept by `wipe()`, deliberately
+/// excluded from [`ENROLLMENT_FILES`] so `unenroll` preserves local chats.
+pub const DAEMON_CHAT_DB_FILE: &str = "chat.sqlite";
+/// State directory (`0700`) for Gateway Chat's dedicated embedded IronWire
+/// instance and its content-free ledger. Swept by `wipe()`, deliberately
+/// excluded from [`ENROLLMENT_FILES`].
+pub const DAEMON_CHAT_ROUTE_DIR: &str = "chat-route";
+/// Optional local chat attachment staging directory (`0700`). Swept by
+/// `wipe()`, deliberately excluded from [`ENROLLMENT_FILES`].
+pub const DAEMON_CHAT_ATTACHMENTS_DIR: &str = "chat-attachments";
 /// The account session token from the loopback browser sign-in
 /// (`crate::account_auth`). A SECRET, written at 0600 inside the 0700 state
 /// directory exactly like the device key, and swept by `wipe()` -- a logout
@@ -128,8 +144,9 @@ pub const DAEMON_NEAR_AI_LOGIN_FILE: &str = "near-ai-login.json";
 /// record of what this device did, and the audit log records the unenroll
 /// itself), settings, folder rules and the queue (the person's choices about
 /// this Mac, not about an account), and the NEAR AI notice marker.
-pub(crate) const ENROLLMENT_FILES: [&str; 11] = [
+pub(crate) const ENROLLMENT_FILES: [&str; 12] = [
     CONFIG_FILE,
+    crate::daemon::first_trace::FILE,
     DAEMON_SETUP_COMPLETION_FILE,
     DAEMON_INFERENCE_CONNECTION_FILE,
     DAEMON_PAYOUT_LINK_FILE,
@@ -157,7 +174,10 @@ pub struct ContributorConfig {
     pub user_subject: String,
     pub device_key_id: String,
     pub consent_scopes: Vec<String>,
-    pub pii_filter: Option<String>,
+    // `pii_filter` is retired with the client-side NEAR AI second scan. An
+    // older file that still has the key parses (no `deny_unknown_fields`),
+    // the value is ignored, and the next save drops it. See
+    // `crate::retired_second_scan`.
     pub allowed_hosts: Option<String>,
     /// The public handle this device last claimed on the community roster,
     /// with the bio and roster date the server reported alongside it.
@@ -177,8 +197,8 @@ pub struct ContributorConfig {
     /// `#[serde(default)]` on all three is belt-and-braces, and the reason is
     /// worth stating so nobody "fixes" the two `Option` fields above to match.
     /// serde already treats a missing `Option` field as `None` without the
-    /// attribute -- verified, not assumed -- so `pii_filter` and
-    /// `allowed_hosts` are correct as they stand and a `contributor.json`
+    /// attribute -- verified, not assumed -- so `allowed_hosts` is
+    /// correct as it stands and a `contributor.json`
     /// written before any of these fields existed loads either way. The
     /// attribute is kept here because it states the intent at the field, and
     /// because the guarantee it makes explicit is the one that matters: this
@@ -1502,30 +1522,6 @@ impl ConfigStore {
         }
     }
 
-    fn near_ai_notice_marker_path(&self) -> PathBuf {
-        self.dir.join(NEAR_AI_NOTICE_MARKER_FILE)
-    }
-
-    /// Whether the first-use NEAR AI privacy-filter notice has already been
-    /// recorded. This read-only check lets the renderer show the disclosure
-    /// before message text leaves the machine without consuming it until the
-    /// filter has actually succeeded.
-    pub fn near_ai_notice_shown(&self) -> bool {
-        self.near_ai_notice_marker_path().exists()
-    }
-
-    /// Record that the one-time first-use NEAR AI privacy-filter notice was
-    /// shown and the filter then succeeded. Returns `true` when this call
-    /// creates the marker and `false` when it was already present.
-    pub fn ensure_near_ai_notice_shown(&self) -> Result<bool> {
-        let path = self.near_ai_notice_marker_path();
-        if path.exists() {
-            return Ok(false);
-        }
-        std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(true)
-    }
-
     /// Remove all local contributor state (logout).
     ///
     /// Also sweeps orphaned atomic-write temp files (`.{name}.tmp-{uuid}`)
@@ -1616,6 +1612,8 @@ impl ConfigStore {
             crate::managed::native_collection::STAGING,
             crate::managed::session_binding::DIRECTORY,
             crate::managed::collection_plan::DIRECTORY,
+            DAEMON_CHAT_ROUTE_DIR,
+            DAEMON_CHAT_ATTACHMENTS_DIR,
         ] {
             let staged = self.dir.join(directory);
             match std::fs::symlink_metadata(&staged) {
@@ -1642,6 +1640,7 @@ impl ConfigStore {
             RECEIPTS_FILE,
             NEAR_AI_NOTICE_MARKER_FILE,
             DAEMON_SETTINGS_FILE,
+            DAEMON_CLAUDE_DESKTOP_CONNECTION_FILE,
             DAEMON_SETUP_COMPLETION_FILE,
             DAEMON_STATE_FILE,
             DAEMON_PROJECTS_FILE,
@@ -1659,6 +1658,10 @@ impl ConfigStore {
             LEGACY_INVITE_REFUSAL_FILE,
             RETIRED_REMEMBERED_CREDENTIALS_FILE,
             DAEMON_SETTLEMENT_FEATURES_FILE,
+            DAEMON_CHAT_DB_FILE,
+            "chat.sqlite-wal",
+            "chat.sqlite-shm",
+            crate::daemon::terms_state::TERMS_STATE_FILE,
         ] {
             let path = self.dir.join(name);
             if path.exists() {
@@ -1689,6 +1692,8 @@ impl ConfigStore {
             LEGACY_INVITE_REFUSAL_FILE,
             RETIRED_REMEMBERED_CREDENTIALS_FILE,
             DAEMON_SETTLEMENT_FEATURES_FILE,
+            DAEMON_CHAT_DB_FILE,
+            crate::daemon::terms_state::TERMS_STATE_FILE,
         ]
         .into_iter()
         .map(|name| format!(".{name}.tmp-"))
@@ -2159,7 +2164,6 @@ mod tests {
             user_subject: "user-1".into(),
             device_key_id: "sha256:00".into(),
             consent_scopes: vec!["debugging_evaluation".into()],
-            pii_filter: None,
             allowed_hosts: None,
             display_handle: None,
             public_bio: None,
@@ -2411,14 +2415,24 @@ mod tests {
     }
 
     #[test]
-    fn near_ai_notice_shown_once_then_silent() {
-        let (_d, store) = store();
-        // Marker absent: first call reports "shown" and creates the marker.
-        assert!(store.ensure_near_ai_notice_shown().unwrap());
-        assert!(store_path(&store, "near-ai-notice-shown").exists());
-        // Marker present: subsequent calls stay silent.
-        assert!(!store.ensure_near_ai_notice_shown().unwrap());
-        assert!(!store.ensure_near_ai_notice_shown().unwrap());
+    fn an_old_config_naming_the_retired_scan_loads_and_drops_it_on_save() {
+        // Any value, not only "near-ai": the whole key is retired.
+        for value in ["near-ai", "bogus"] {
+            let (_d, store) = store();
+            store.save_config(&sample_config()).unwrap();
+            let path = store_path(&store, CONFIG_FILE);
+            let mut raw: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            raw["pii_filter"] = serde_json::json!(value);
+            std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+            let cfg = store.load_config().unwrap().expect("an old config loads");
+            assert_eq!(cfg.tenant_id, "tenant-abc");
+            store.save_config(&cfg).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("pii_filter").is_none(), "{value}: {saved}");
+        }
     }
 
     #[test]
@@ -2449,13 +2463,13 @@ mod tests {
         let (_d, store) = store();
         store.save_config(&sample_config()).unwrap();
         store.save_device_key(b"k").unwrap();
-        assert!(store.ensure_near_ai_notice_shown().unwrap());
+        // A marker the retired NEAR AI notice left behind.
+        std::fs::write(store_path(&store, NEAR_AI_NOTICE_MARKER_FILE), b"").unwrap();
         store.wipe().unwrap();
         assert!(store.load_config().unwrap().is_none());
         assert!(store.load_device_key().unwrap().is_none());
-        // Logout must also clear the first-use notice marker so a
-        // re-enrolled user sees the notice again.
-        assert!(store.ensure_near_ai_notice_shown().unwrap());
+        // Logout also sweeps the retired notice's marker an older build left.
+        assert!(!store_path(&store, NEAR_AI_NOTICE_MARKER_FILE).exists());
     }
 
     #[test]
@@ -2529,6 +2543,38 @@ mod tests {
                 "{name} survived logout"
             );
         }
+    }
+
+    #[test]
+    fn wipe_removes_chat_state_while_unenroll_preserves_it() {
+        let (_d, store) = store();
+        store
+            .write_daemon_file(DAEMON_CHAT_DB_FILE, b"sqlite")
+            .unwrap();
+        store.write_daemon_file("chat.sqlite-wal", b"wal").unwrap();
+        store.write_daemon_file("chat.sqlite-shm", b"shm").unwrap();
+        let route_dir = store.dir().join(DAEMON_CHAT_ROUTE_DIR);
+        std::fs::create_dir_all(&route_dir).unwrap();
+        std::fs::write(route_dir.join("ledger.sqlite"), b"ledger").unwrap();
+        let attachments_dir = store.dir().join(DAEMON_CHAT_ATTACHMENTS_DIR);
+        std::fs::create_dir_all(&attachments_dir).unwrap();
+        std::fs::write(attachments_dir.join("note.txt"), b"note").unwrap();
+
+        // Unenroll must keep local Gateway Chat files intact.
+        store.remove_enrollment_files().unwrap();
+        assert!(store.dir().join(DAEMON_CHAT_DB_FILE).exists());
+        assert!(store.dir().join("chat.sqlite-wal").exists());
+        assert!(store.dir().join("chat.sqlite-shm").exists());
+        assert!(route_dir.join("ledger.sqlite").exists());
+        assert!(attachments_dir.join("note.txt").exists());
+
+        // Full wipe removes every chat file and directory.
+        store.wipe().unwrap();
+        assert!(!store.dir().join(DAEMON_CHAT_DB_FILE).exists());
+        assert!(!store.dir().join("chat.sqlite-wal").exists());
+        assert!(!store.dir().join("chat.sqlite-shm").exists());
+        assert!(!route_dir.exists());
+        assert!(!attachments_dir.exists());
     }
 
     #[test]
@@ -2742,6 +2788,7 @@ mod tests {
     // serialize the mutating tests so they do not race each other.
     static ATTESTATION_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[allow(unsafe_code)]
     fn set_attestation_env(value: Option<&str>) {
         // SAFETY: serialized through ATTESTATION_ENV_LOCK.
         unsafe {

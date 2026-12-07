@@ -222,6 +222,7 @@ struct QueueEntry: Decodable, Identifiable, Hashable {
         case "gemini-cli", "gemini_cli": return "Gemini CLI"
         case "cline": return "Cline"
         case "opencode": return "OpenCode"
+        case "hermes": return "Hermes"
         case "antigravity": return "Antigravity"
         case "trajectory", "letta_trajectory": return "Letta trajectory"
         default:
@@ -256,9 +257,15 @@ struct DaemonStatus: Decodable, Equatable {
     /// CLI setup completion for this daemon's current enrollment. An older
     /// daemon omits it; the existing tenant-keyed GUI marker still applies.
     let setupComplete: Bool?
+    /// Stable enrollment fingerprint for completing setup after settings writes.
+    let setupScope: String?
     var accountScope: String?
     var consentScopes: [String]
     let paused: Bool
+    /// An in-effect Terms of Service version is owed: the daemon uploads
+    /// nothing until it is accepted. Separate from `paused`; Resume does not
+    /// clear it. A daemon that predates the key holds nothing.
+    let termsHold: Bool
     let queueDepth: Int
     /// The daemon's K6 count, never inferred from a pending list or queue
     /// depth. Older daemons omit it, which means unavailable, not zero.
@@ -307,9 +314,11 @@ struct DaemonStatus: Decodable, Equatable {
         case loggedIn = "logged_in"
         case tenantID = "tenant_id"
         case setupComplete = "setup_complete"
+        case setupScope = "setup_scope"
         case accountScope = "account_scope"
         case consentScopes = "consent_scopes"
         case paused
+        case termsHold = "terms_hold"
         case queueDepth = "queue_depth"
         case decisionsOwed = "decisions_owed"
         case nextDigestAt = "next_digest_at"
@@ -336,9 +345,11 @@ struct DaemonStatus: Decodable, Equatable {
         loggedIn: Bool,
         tenantID: String?,
         setupComplete: Bool? = nil,
+        setupScope: String? = nil,
         accountScope: String? = nil,
         consentScopes: [String],
         paused: Bool,
+        termsHold: Bool = false,
         queueDepth: Int,
         decisionsOwed: Int? = nil,
         nextDigestAt: Date?,
@@ -358,9 +369,11 @@ struct DaemonStatus: Decodable, Equatable {
         self.loggedIn = loggedIn
         self.tenantID = tenantID
         self.setupComplete = setupComplete
+        self.setupScope = setupScope
         self.accountScope = accountScope
         self.consentScopes = consentScopes
         self.paused = paused
+        self.termsHold = termsHold
         self.queueDepth = queueDepth
         self.decisionsOwed = decisionsOwed
         self.nextDigestAt = nextDigestAt
@@ -383,9 +396,11 @@ struct DaemonStatus: Decodable, Equatable {
         loggedIn = try c.decodeIfPresent(Bool.self, forKey: .loggedIn) ?? false
         tenantID = try c.decodeIfPresent(String.self, forKey: .tenantID)
         setupComplete = try c.decodeIfPresent(Bool.self, forKey: .setupComplete)
+        setupScope = try c.decodeIfPresent(String.self, forKey: .setupScope)
         accountScope = try c.decodeIfPresent(String.self, forKey: .accountScope)
         consentScopes = try c.decodeIfPresent([String].self, forKey: .consentScopes) ?? []
         paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        termsHold = (try? c.decodeIfPresent(Bool.self, forKey: .termsHold)).flatMap { $0 } ?? false
         queueDepth = try c.decodeIfPresent(Int.self, forKey: .queueDepth) ?? 0
         decisionsOwed = try c.decodeIfPresent(Int.self, forKey: .decisionsOwed)
         nextDigestAt = try c.decodeIfPresent(Date.self, forKey: .nextDigestAt)
@@ -432,7 +447,7 @@ struct DaemonStatus: Decodable, Equatable {
         DaemonStatus(
             schemaVersion: schemaVersion, loggedIn: false, tenantID: nil, setupComplete: nil,
             accountScope: nil, consentScopes: consentScopes, paused: paused,
-            queueDepth: queueDepth, decisionsOwed: decisionsOwed, nextDigestAt: nextDigestAt,
+            termsHold: termsHold, queueDepth: queueDepth, decisionsOwed: decisionsOwed, nextDigestAt: nextDigestAt,
             health: health, routing: routing, grantVoids: grantVoids,
             witnessCapacity: witnessCapacity, armingRewordings: armingRewordings, gateHeld: gateHeld,
             legacyInviteMigration: .none, accountAttention: .none)
@@ -758,7 +773,6 @@ struct DaemonSettingsView: Decodable, Equatable {
     let localNotifications: Bool
     let queueTtlDays: Int
     let maxQueueEntries: Int
-    let nearAIConfigured: Bool
     let claudeRootConfigured: Bool
     let codexRootConfigured: Bool
     /// What the contributor said about each agent's sessions: `watch`,
@@ -770,6 +784,7 @@ struct DaemonSettingsView: Decodable, Equatable {
     let geminiSourceMode: String?
     let clineSourceMode: String?
     var opencodeSourceMode: String? = nil
+    var antigravitySourceMode: String? = nil
     /// The declared folder of exported traces: `watch`, `off`, or `unset`,
     /// never its path. Watched folders draws its own row from it.
     var trajectorySourceMode: String? = nil
@@ -847,7 +862,6 @@ struct DaemonSettingsView: Decodable, Equatable {
         case localNotifications = "local_notifications"
         case queueTtlDays = "queue_ttl_days"
         case maxQueueEntries = "max_queue_entries"
-        case nearAIConfigured = "near_ai_configured"
         case claudeRootConfigured = "claude_root_configured"
         case codexRootConfigured = "codex_root_configured"
         case claudeSourceMode = "claude_source_mode"
@@ -855,6 +869,7 @@ struct DaemonSettingsView: Decodable, Equatable {
         case geminiSourceMode = "gemini_source_mode"
         case clineSourceMode = "cline_source_mode"
         case opencodeSourceMode = "opencode_source_mode"
+        case antigravitySourceMode = "antigravity_source_mode"
         case trajectorySourceMode = "trajectory_source_mode"
         case ironwire
         case admissionEvidenceRequired = "admission_evidence_required"
@@ -928,6 +943,7 @@ struct EnrollResult: Decodable, Equatable {
 // MARK: - Events
 
 enum DaemonEvent: Equatable {
+    case featureFlagsChanged
     case snapshot(pending: [QueueEntry], status: DaemonStatus)
     case queueChanged
     case statusChanged
@@ -1167,5 +1183,52 @@ struct TokenStorageView: Decodable, Equatable {
         case cleanupTooltip = "cleanup_tooltip"
         case discardLabel = "discard_label", discardTitle = "discard_title", discardConfirmation = "discard_confirmation"
         case cancelLabel = "cancel_label", confirmLabel = "confirm_label", failureLine = "failure_line"
+    }
+}
+
+struct HermesPackStatus: Decodable, Equatable, Sendable {
+    let pluginInstalled: Bool
+    let skillInstalled: Bool
+    let soulPresent: Bool
+    enum CodingKeys: String, CodingKey {
+        case pluginInstalled = "plugin_installed"
+        case skillInstalled = "skill_installed"
+        case soulPresent = "soul_present"
+    }
+}
+
+struct HermesDaemonStatus: Decodable, Equatable, Sendable {
+    let binaryFound: Bool
+    let hermesHome: String?
+    let hermesHomeExists: Bool
+    let configPath: String?
+    let configExists: Bool
+    let wired: Bool
+    let profiles: [String]
+    let pack: HermesPackStatus
+    enum CodingKeys: String, CodingKey {
+        case binaryFound = "binary_found"
+        case hermesHome = "hermes_home"
+        case hermesHomeExists = "hermes_home_exists"
+        case configPath = "config_path"
+        case configExists = "config_exists"
+        case wired, profiles, pack
+    }
+}
+
+struct HermesPluginInstallReport: Decodable, Equatable, Sendable {
+    let targetDir: String
+    let pluginPath: String
+    let skillPath: String
+    let soulPath: String?
+    let soulWritten: Bool
+    let soulSkippedExisting: Bool
+    enum CodingKeys: String, CodingKey {
+        case targetDir = "target_dir"
+        case pluginPath = "plugin_path"
+        case skillPath = "skill_path"
+        case soulPath = "soul_path"
+        case soulWritten = "soul_written"
+        case soulSkippedExisting = "soul_skipped_existing"
     }
 }

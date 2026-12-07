@@ -55,9 +55,8 @@ public class ShellWordingTests
             // than in a view model so a machine that cannot build WinUI can
             // still test it -- which is precisely why the same sentences are
             // written a second time in the GTK and macOS shells today.
-            { "TraceCommons.Interop/ArmingOffer.cs", 3 },
             { "TraceCommons.Interop/CorrectionCopy.cs", 4 },
-            { "TraceCommons.Interop/HealthCopy.cs", 18 },
+            { "TraceCommons.Interop/HealthCopy.cs", 6 },
             { "TraceCommons.Interop/HistoryCopy.cs", 24 },
             { "TraceCommons.Interop/OriginalSearchOutcome.cs", 4 },
             // PendingInviteActivation.cs predates this guard: it merged to
@@ -69,7 +68,6 @@ public class ShellWordingTests
             { "TraceCommons.Interop/ProjectIgnoreCopy.cs", 8 },
             { "TraceCommons.Interop/PublicProfileCopy.cs", 44 },
             { "TraceCommons.Interop/RedactionLabels.cs", 3 },
-            { "TraceCommons.Interop/RedactionSummary.cs", 7 },
             { "TraceCommons.Interop/ScrubDetectorCopy.cs", 6 },
             { "TraceCommons.Interop/ScrubbingCaveatCopy.cs", 3 },
             { "TraceCommons.Interop/SessionRootsCopy.cs", 14 },
@@ -87,11 +85,13 @@ public class ShellWordingTests
             // ContributorSettingsViewModel is the file the settings-screen
             // guard already watches for the witness row specifically; the rest
             // of its wording is unmoved. Four of its sentences moved into
-            // WatchCopy.cs, which is why this entry ratcheted down.
-            { "TraceCommons.App/ViewModels/ContributorSettingsViewModel.cs", 15 },
+            // WatchCopy.cs, which is why this entry ratcheted down. Lowered
+            // from 10 (2026-11-19): the Watching timing card's notification
+            // owner line and range notice went with the card. 6 (2026-11-19):
+            // the queue-expiry sentence no control drew any more (W17 review F7).
+            { "TraceCommons.App/ViewModels/ContributorSettingsViewModel.cs", 2 },
             { "TraceCommons.App/ViewModels/HistoryViewModel.cs", 4 },
-            { "TraceCommons.App/ViewModels/MainViewModel.cs", 18 },
-            { "TraceCommons.App/ViewModels/OnboardingViewModel.cs", 2 },
+            { "TraceCommons.App/ViewModels/MainViewModel.cs", 16 },
             // The approval failure sentence is shared with the tested decision factory.
             { "TraceCommons.App/ViewModels/PreviewSheetViewModel.cs", 9 },
             { "TraceCommons.App/ViewModels/PreviewDecision.cs", 2 },
@@ -101,7 +101,7 @@ public class ShellWordingTests
             // Window and control code-behind: dialog bodies and one fallback
             // label, written at the call site.
             // Lowered from 3: the quit prompt is now the core's
-            // (tc_quit_prompt_json).
+            // (tc_quit_reason_prompt_json).
             { "TraceCommons.App/MainWindow.xaml.cs", 1 },
             { "TraceCommons.App/StartupRegistration.cs", 4 },
             // Lowered from 3 (button rule, 2026-10-08): "For 1 hour" became
@@ -113,11 +113,15 @@ public class ShellWordingTests
             // included, which are as much a rename risk as anything drawn.
             { "TraceCommons.App/Controls/HistoryView.xaml", 8 },
             { "TraceCommons.App/Controls/PreviewSheet.xaml", 20 },
-            { "TraceCommons.App/Controls/SettingsView.xaml", 15 },
+            // Lowered from main's 12 at the 2026-11-19 merge: the sectioned
+            // Settings layout carries none of the old screen's eyebrows, and
+            // the Watching timing card's sentences are gone, as on the Mac.
+            { "TraceCommons.App/Controls/SettingsView.xaml", 5 },
             // Lowered from 18 (button rule, 2026-10-08): the pause flyout's
-            // "For 1 hour" became "1 hour".
-            { "TraceCommons.App/MainWindow.xaml", 17 },
-            { "TraceCommons.App/OnboardingWindow.xaml", 16 },
+            // "For 1 hour" became "1 hour". Lowered from 17 (W2): the update
+            // button's hand-written accessible name, which also spelled the
+            // former app name, is gone; the button is named by its label.
+            { "TraceCommons.App/MainWindow.xaml", 15 },
             { "TraceCommons.App/SessionRootsWindow.xaml", 3 },
         };
 

@@ -58,12 +58,19 @@ protocol FirstRunDaemon: AnyObject {
     func includePastSessions(projectID: String, sessionIDs: [String]) async -> Bool
     func setPrivateAI(_ on: Bool) async -> Bool
     func grantAutomatic(witness: String?) async -> FirstRunGrantAnswer
+    /// The account whose setup choices a completion retry would use.
+    var completionAccountScope: String? { get }
+    func prepareCompletionAccount() async -> Bool
     /// True only once the completion marker is actually written. The marker
     /// is keyed by tenant, so with no tenant known this answers false.
     func markComplete() async -> Bool
     /// True only once the watch-only marker is actually written. It is keyed
     /// by the daemon's config directory, so without one this answers false.
     func markWatchOnlyComplete() async -> Bool
+    /// `terms_accept`: hand the terms the person read and accepted on
+    /// Welcome to the started daemon, which keeps the record and posts it to
+    /// each org. True only once the daemon took it.
+    func recordTermsAcceptance(_ terms: AcceptedTerms) async -> Bool
     /// `unenroll`: true only once the daemon confirmed it dropped this
     /// Mac's enrollment (or held none).
     func unenroll() async -> Bool
@@ -77,8 +84,12 @@ protocol FirstRunDaemon: AnyObject {
 }
 
 extension FirstRunDaemon {
+    var completionAccountScope: String? { nil }
+    func prepareCompletionAccount() async -> Bool { true }
     /// A daemon that cannot say: Traces shows the core's line.
     func firstRunCopy(traceCount: UInt64, totalBytes: UInt64) async -> DaemonData.FirstRunCopyLines? { nil }
+    /// A daemon that cannot take the terms: the hold flow asks again.
+    func recordTermsAcceptance(_ terms: AcceptedTerms) async -> Bool { false }
 }
 
 /// Why a commit stopped. The screens map each case to a core sentence; the
@@ -120,8 +131,14 @@ enum FirstRunFailure: Equatable {
 @MainActor
 final class FirstRunRunner: ObservableObject {
     @Published var state: FirstRunState
-    /// Explicit first-run acceptance, retained when navigating Back.
-    @Published var termsAccepted = false
+    /// The terms the person scrolled through and accepted on the Terms step: the
+    /// version and hash they read, and when. Nil until then, and again if
+    /// they untick. Retained when navigating Back; held in memory only, and
+    /// handed to the daemon once, at the first commit after acceptance.
+    @Published var acceptedTerms: AcceptedTerms?
+    /// `acceptedTerms` was handed to the started daemon (taken or not), so
+    /// it is not handed again in this first run.
+    private(set) var termsHandedOver = false
     @Published var failure: FirstRunFailure?
     /// The last invite the daemon looked up and found valid.
     @Published private(set) var lookup: DaemonData.InviteLookup?
@@ -150,6 +167,13 @@ final class FirstRunRunner: ObservableObject {
     /// Start ran `markComplete`: the first run is finished.
     @Published private(set) var completed = false
 
+    private var verifiedCompletionScope: String?
+    private var pendingCompletion: (state: FirstRunState, scope: String?, call: FirstRunCall)?
+    var canRetryCompletion: Bool {
+        guard let pendingCompletion else { return false }
+        return pendingCompletion.state == state && pendingCompletion.scope == daemon.completionAccountScope
+    }
+
     /// The daemon refused the grant during the last commit. `failure` says
     /// so too, unless `completeFailed` outranked it; this keeps the refusal
     /// for the retry that finishes on Ask.
@@ -172,12 +196,35 @@ final class FirstRunRunner: ObservableObject {
         self.finishedNotice = finishedNotice
     }
 
-    func canLeaveWelcome(legal: FirstRunCopy.Welcome.Legal?) -> Bool {
-        state.step == .welcome && legal != nil && termsAccepted
+    func restoreConnectedNearAI(_ session: NativeAccountSession) {
+        let restored = OnboardingNavigation.recordConnectedNearAI(state, session: session)
+        guard restored != state else { return }
+        verifiedCompletionScope = daemon.completionAccountScope
+        state = restored
     }
 
-    func continueFromWelcome(legal: FirstRunCopy.Welcome.Legal?) {
-        guard canLeaveWelcome(legal: legal) else { return }
+    /// The Terms step is left only with this: the terms copy is present,
+    /// and the document the step's loader has loaded (`terms`) is the one
+    /// accepted, version and hash. `acceptedTerms` outlives Back while the
+    /// step's loader starts over, so an acceptance alone does not count
+    /// while the terms load, after they failed, or for another document
+    /// (spec section 2).
+    func hasAcceptedTerms(legal: FirstRunCopy.Welcome.Legal?, terms: FetchedTerms?) -> Bool {
+        guard legal != nil, let acceptedTerms, let terms else { return false }
+        return acceptedTerms.version == terms.document.version
+            && acceptedTerms.contentSHA256 == terms.contentSHA256
+    }
+
+    /// Get started on Welcome. The terms are read on their own step near
+    /// the end of the first run, not on the splash (owner, 2026-11-09).
+    func continueFromWelcome() {
+        guard state.step == .welcome else { return }
+        state = FirstRunNavigation.next(state)
+    }
+
+    /// Continue on the Terms step, only with the terms on screen accepted.
+    func continueFromTerms(legal: FirstRunCopy.Welcome.Legal?, terms: FetchedTerms?) {
+        guard state.step == .terms, hasAcceptedTerms(legal: legal, terms: terms) else { return }
         state = FirstRunNavigation.next(state)
     }
 
@@ -199,8 +246,28 @@ final class FirstRunRunner: ObservableObject {
             isCommitting = false
             committing = nil
         }
+        if point == .start, state.holdsEnrolment {
+            let ready = await daemon.prepareCompletionAccount()
+            let scope = daemon.completionAccountScope
+            if let verifiedCompletionScope, verifiedCompletionScope != scope {
+                stopAfterEnrollmentChanged()
+                return
+            }
+            if let pendingCompletion, pendingCompletion.scope != scope {
+                stopAfterEnrollmentChanged()
+                return
+            }
+            guard ready else {
+                failure = .completeFailed
+                return
+            }
+        }
+        let scope = daemon.completionAccountScope
+        let retry = point == .start && canRetryCompletion ? pendingCompletion?.call : nil
+        let earlierRefusal = retry == nil ? nil : refusedGrant
+        pendingCompletion = nil
         failure = nil
-        refusedGrant = nil
+        refusedGrant = earlierRefusal
         carriedRefusal = refusal
         defer { carriedRefusal = nil }
 
@@ -210,7 +277,15 @@ final class FirstRunRunner: ObservableObject {
             failure = .startFailed
             return
         }
-        for call in FirstRunPlan.calls(for: state, at: point) {
+        // The Terms step comes after Tools started the daemon, and a first
+        // run may begin with it running: hand the terms over at the first
+        // commit after they were accepted (Join's sign-in or Start sharing).
+        if state.daemonStarted { await handOverTerms() }
+        for call in retry.map({ [$0] }) ?? FirstRunPlan.calls(for: state, at: point) {
+            if point == .start, daemon.completionAccountScope != scope {
+                stopAfterEnrollmentChanged()
+                return
+            }
             guard await run(call) else { return }
         }
         if point == .leaveTools {
@@ -228,6 +303,17 @@ final class FirstRunRunner: ObservableObject {
         traceLines = await daemon.firstRunCopy(traceCount: traceCount, totalBytes: totalBytes)
     }
 
+    /// Hand the accepted terms to the daemon that just started, once. A
+    /// refusal does not fail the first run: the daemon's own check and the
+    /// terms hold ask again when it matters.
+    private func handOverTerms() async {
+        guard !termsHandedOver, let acceptedTerms else { return }
+        termsHandedOver = true
+        if !(await daemon.recordTermsAcceptance(acceptedTerms)) {
+            NSLog("trace-commons: terms-handoff-refused")
+        }
+    }
+
     /// The commits that send the session roots, and so need a declaration.
     static func declaresRoots(_ point: CommitPoint) -> Bool {
         switch point {
@@ -243,6 +329,7 @@ final class FirstRunRunner: ObservableObject {
             guard await daemon.startDaemon(settingsJSON: json) else { return fail(.startFailed) }
             state.daemonStarted = true
             state.startedSettingsJSON = json
+            await handOverTerms()
         case .setSourceSettings(let changed):
             guard await daemon.setSourceSettings(settingsJSON: changed) else { return fail(.settingsFailed) }
             // The daemon merged the change, so it now holds the whole
@@ -271,6 +358,7 @@ final class FirstRunRunner: ObservableObject {
                 state = FirstRunNavigation.returnToJoin(afterNearAIFailure: state)
                 return fail(.signInFailed)
             }
+            verifiedCompletionScope = daemon.completionAccountScope
             state.signedIn = true
         case .nearAILogin:
             let daemon = self.daemon
@@ -305,6 +393,7 @@ final class FirstRunRunner: ObservableObject {
         case .enrollNearAI:
             switch await daemon.enrollNearAI(referralCode: Self.sentReferralCode(referralCode)) {
             case .enrolled:
+                verifiedCompletionScope = daemon.completionAccountScope
                 state.nearAIEnrolled = true
                 state.signedIn = true
                 state.signedOutOfEnrolment = false
@@ -333,11 +422,9 @@ final class FirstRunRunner: ObservableObject {
                 refusedGrant = failure
             }
         case .markComplete:
-            guard await daemon.markComplete() else { return fail(.completeFailed) }
-            finish()
+            return await complete(call, write: daemon.markComplete)
         case .markWatchOnlyComplete:
-            guard await daemon.markWatchOnlyComplete() else { return fail(.completeFailed) }
-            finish()
+            return await complete(call, write: daemon.markWatchOnlyComplete)
         }
         return true
     }
@@ -367,6 +454,30 @@ final class FirstRunRunner: ObservableObject {
         await cancelSignIn()
         while isCommitting { await Task.yield() }
         state = FirstRunNavigation.back(state)
+    }
+
+    private func stopAfterEnrollmentChanged() {
+        pendingCompletion = nil
+        verifiedCompletionScope = nil
+        state.account = .none
+        state.enrolledInvite = nil
+        state.nearAIEnrolled = false
+        state.signedIn = false
+        state.sharingChosen = false
+        state.grantReady = false
+        state.step = .uses
+        failure = .signInFailed
+    }
+
+    private func complete(_ call: FirstRunCall, write: () async -> Bool) async -> Bool {
+        let savedState = state
+        let scope = daemon.completionAccountScope
+        guard await write() else {
+            pendingCompletion = (savedState, scope, call)
+            return fail(.completeFailed)
+        }
+        finish()
+        return true
     }
 
     /// The marker is written. No suspension point separates this from the

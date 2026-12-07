@@ -165,6 +165,20 @@ const TOOLS: &[ToolSpec] = &[
         endpoints: &[],
         name: "OpenCode",
     },
+    ToolSpec {
+        source: crate::source::SOURCE_ANTIGRAVITY,
+        harness: None,
+        family: None,
+        endpoints: &[],
+        name: "Antigravity",
+    },
+    ToolSpec {
+        source: crate::source::SOURCE_GATEWAY_CHAT,
+        harness: None,
+        family: None,
+        endpoints: &[],
+        name: "Gateway Chat",
+    },
 ];
 
 /// Where a tool answers when nothing here routes it: its default provider,
@@ -502,6 +516,7 @@ fn managed_session_projection(row: &crate::managed::sessions::SessionView) -> se
         (ConnectionKind::NearAi | ConnectionKind::NearAiSignIn, _) => "near_ai",
         (_, ToolId::Claude) => "anthropic",
         (_, ToolId::Codex | ToolId::Opencode) => "openai",
+        (_, ToolId::RedTeam) => "near_ai",
     };
     serde_json::json!({
         "id": row.id, "tool": row.tool, "connection": row.connection,
@@ -523,6 +538,10 @@ pub fn handle_destinations(shared: &DaemonShared, req: &Request) -> Response {
                 (crate::source::SOURCE_GEMINI_CLI, s.gemini_source.clone()),
                 (crate::source::SOURCE_CLINE, s.cline_source.clone()),
                 (crate::source::SOURCE_OPENCODE, s.opencode_source.clone()),
+                (
+                    crate::source::SOURCE_ANTIGRAVITY,
+                    s.antigravity_source.clone(),
+                ),
             ],
             s.ironwire_attested_bodies,
         )
@@ -823,6 +842,12 @@ pub(crate) fn attribute(
     row: &RoutedExchange,
     speakers: &[(&'static str, &'static str)],
 ) -> &'static str {
+    if row
+        .id
+        .is_some_and(|id| id > super::chat::CHAT_LEDGER_ID_OFFSET)
+    {
+        return crate::source::SOURCE_GATEWAY_CHAT;
+    }
     let facade = row.facade.as_str();
     if let Some(path) = row.path.as_deref().filter(|path| !path.is_empty()) {
         let Some(tool) = endpoint_tool(facade, path) else {
@@ -974,14 +999,26 @@ pub(crate) fn publish_added_calls(shared: &DaemonShared, added: &[RoutedExchange
 }
 
 /// The ledger's rows for the window, or `None` when no ledger has answered.
+///
+/// A declared shared ledger that has not answered keeps the whole surface
+/// unreadable even when Gateway Chat rows exist: showing chat rows alone
+/// would read as "these are all the calls" (as `network_data`'s
+/// `primary_unreadable` does for the summary). With no shared ledger
+/// declared, Gateway Chat's ledger answers alone.
 fn ledger_rows(shared: &DaemonShared) -> Option<Vec<RoutedExchange>> {
-    let ledger = shared.routing_ledger()?;
-    ledger.last_refresh_at()?;
     let since: DateTime<Utc> = Utc::now() - chrono::Duration::hours(ACTIVITY_WINDOW_HOURS);
-    Some(crate::routing::RoutingLedger::exchanges_since(
-        ledger.as_ref(),
-        since,
-    ))
+    shared.chat.arm_ledger_if_enabled(shared);
+    let chat_rows = shared.chat.ledger().rows_since(since);
+    match shared.routing_ledger() {
+        Some(ledger) => {
+            ledger.last_refresh_at()?;
+            let mut rows = crate::routing::RoutingLedger::exchanges_since(ledger.as_ref(), since);
+            rows.extend(chat_rows);
+            Some(rows)
+        }
+        None if !chat_rows.is_empty() => Some(chat_rows),
+        None => None,
+    }
 }
 
 /// `inference_calls`.
@@ -1154,8 +1191,12 @@ mod tests {
             tool_display_name(crate::source::SOURCE_CODEX),
             Some("Codex")
         );
+        assert_eq!(
+            tool_display_name(crate::source::SOURCE_ANTIGRAVITY),
+            Some("Antigravity")
+        );
         assert_eq!(tool_display_name(crate::source::SOURCE_TRAJECTORY), None);
-        assert_eq!(tool_display_name("antigravity"), None);
+        assert_eq!(tool_display_name("unknown-tool"), None);
         for spec in TOOLS {
             assert_eq!(tool_display_name(spec.source), Some(spec.name));
         }
@@ -1894,6 +1935,84 @@ mod tests {
         (dir, DaemonShared::load(store).unwrap())
     }
 
+    /// Gateway Chat rows never make the call list readable while a declared
+    /// shared ledger has not answered (it would read as "all the calls"),
+    /// and do answer alone when no shared ledger is declared.
+    #[tokio::test]
+    async fn chat_rows_do_not_mask_an_unanswered_shared_ledger() {
+        let (_dir, s) = shared();
+        let home = s.store.dir().join(crate::config::DAEMON_CHAT_ROUTE_DIR);
+        std::fs::create_dir_all(&home).unwrap();
+        let conn = rusqlite::Connection::open(home.join("ledger.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE exchanges (id INTEGER PRIMARY KEY, started_at TEXT, client_session_id TEXT,
+             total_ms INTEGER, facade TEXT, path TEXT, backend TEXT, requested_model TEXT,
+             served_model TEXT, upstream_id TEXT, request_sha256 TEXT, response_sha256 TEXT,
+             body_ref TEXT, rung TEXT, attempts INTEGER, input_tokens INTEGER,
+             cache_read_tokens INTEGER, cache_write_tokens INTEGER, output_tokens INTEGER,
+             cost_usd REAL, status INTEGER, proof TEXT, failure TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO exchanges (id, started_at, facade, backend, rung, attempts, status, proof)
+             VALUES (1, ?1, 'openai', 'nearai', 'native', 1, 200, 'verified')",
+            [Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+        drop(conn);
+        s.chat.ledger().activate();
+        s.chat.ledger().refresh().await;
+
+        // No shared ledger declared: chat rows answer alone.
+        assert_eq!(ledger_rows(&s).map(|rows| rows.len()), Some(1));
+
+        // Declared but never answered: unreadable, chat rows notwithstanding.
+        s.install_routing_ledger_for_test(crate::routing::ironwire::IronWireLedger::new(
+            1,
+            "t".to_string(),
+        ));
+        assert!(ledger_rows(&s).is_none());
+    }
+
+    /// With `chat_main_experience` on and no `chat_*` call made in this
+    /// daemon run (a quiet login-item launch, a restart), background readers
+    /// still see Gateway Chat history already on disk.
+    #[tokio::test]
+    async fn chat_history_on_disk_reads_without_a_chat_call() {
+        // The flag is latched at daemon start: persist the choice, then load.
+        let (_dir, store) = crate::config::tests_support::temp_store();
+        crate::feature_flags::Runtime::for_store(&store)
+            .unwrap()
+            .set_local_override(
+                crate::daemon::chat::CHAT_MAIN_EXPERIENCE_FLAG,
+                Some(true),
+                Utc::now(),
+            )
+            .unwrap();
+        let s = DaemonShared::load(store).unwrap();
+        let home = s.store.dir().join(crate::config::DAEMON_CHAT_ROUTE_DIR);
+        std::fs::create_dir_all(&home).unwrap();
+        let conn = rusqlite::Connection::open(home.join("ledger.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE exchanges (id INTEGER PRIMARY KEY, started_at TEXT, client_session_id TEXT,
+             total_ms INTEGER, facade TEXT, path TEXT, backend TEXT, requested_model TEXT,
+             served_model TEXT, upstream_id TEXT, request_sha256 TEXT, response_sha256 TEXT,
+             body_ref TEXT, rung TEXT, attempts INTEGER, input_tokens INTEGER,
+             cache_read_tokens INTEGER, cache_write_tokens INTEGER, output_tokens INTEGER,
+             cost_usd REAL, status INTEGER, proof TEXT, failure TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO exchanges (id, started_at, facade, backend, rung, attempts, status, proof)
+             VALUES (1, ?1, 'openai', 'nearai', 'native', 1, 200, 'verified')",
+            [Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(ledger_rows(&s).map(|rows| rows.len()), Some(1));
+    }
+
     /// The map's managed routes read the same list as the Sessions tab: a
     /// resumed conversation is one route row, its latest row that ran; a
     /// resume whose tool never started does not replace that row; and a
@@ -1930,6 +2049,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let run = |sessions: &mut crate::managed::sessions::SessionRegistry,
                    request: LaunchRequest| {

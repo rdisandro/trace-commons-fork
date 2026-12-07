@@ -5,6 +5,7 @@ use crate::config::ConfigStore;
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 pub enum NativeAction {
@@ -168,6 +169,7 @@ impl NativeProfiles {
                     }
                 }
             }
+            ToolId::RedTeam => return Err(ManagedError::InvalidRequest),
         }
         if matches!(action, NativeAction::Login)
             && account.connection != ConnectionKind::Subscription
@@ -222,6 +224,9 @@ impl NativeProfiles {
     }
 
     pub fn verify_version(&self, account: &AccountView, native: &Path) -> Result<(), ManagedError> {
+        if account.tool == ToolId::RedTeam {
+            return Ok(());
+        }
         let numeric = self.native_version(account, native)?;
         let supported = match account.tool {
             ToolId::Claude => numeric.is_some_and(|v| v.0 == 2 && v >= (2, 1, 289)),
@@ -229,6 +234,7 @@ impl NativeProfiles {
             // Each major has its own CLI/configuration contract. Import/export
             // validation still checks the selected implementation before launch.
             ToolId::Opencode => numeric.is_some_and(|v| matches!(v.0, 1 | 2)),
+            ToolId::RedTeam => true,
         };
         if !supported {
             return Err(ManagedError::UnsupportedVersion);
@@ -244,7 +250,7 @@ impl NativeProfiles {
             return Ok(AuthState::SignInRequired);
         }
         let ready = match account.tool {
-            ToolId::Opencode => return Err(ManagedError::InvalidRequest),
+            ToolId::Opencode | ToolId::RedTeam => return Err(ManagedError::InvalidRequest),
             ToolId::Claude => {
                 let value: serde_json::Value = serde_json::from_slice(&output.stdout)
                     .map_err(|_| ManagedError::UnsupportedVersion)?;
@@ -289,7 +295,16 @@ pub(crate) fn bounded_output_limit(
     command: Command,
     limit: u64,
 ) -> Result<std::process::Output, ManagedError> {
-    bounded_output_inner(command, limit, None)
+    bounded_output_inner(command, limit, None, Duration::from_secs(10))
+}
+
+/// Give a Windows background setup probe its own deadline.
+#[cfg(windows)]
+pub(crate) fn bounded_output_with_timeout(
+    command: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, ManagedError> {
+    bounded_output_inner(command, 65536, None, timeout)
 }
 
 /// [`bounded_output`] with `input` written to the program's stdin, which is
@@ -300,13 +315,14 @@ pub(crate) fn bounded_output_with_input(
     command: Command,
     input: &[u8],
 ) -> Result<std::process::Output, ManagedError> {
-    bounded_output_inner(command, 65536, Some(input))
+    bounded_output_inner(command, 65536, Some(input), Duration::from_secs(10))
 }
 
 fn bounded_output_inner(
     mut command: Command,
     limit: u64,
     input: Option<&[u8]>,
+    timeout: Duration,
 ) -> Result<std::process::Output, ManagedError> {
     use std::io::{Read, Seek};
     use std::process::Stdio;
@@ -337,7 +353,7 @@ fn bounded_output_inner(
         // reading it fails the write, which its own exit status reports.
         let _ = stdin.write_all(input);
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         if stdout.metadata().map(|m| m.len() > limit).unwrap_or(true)
             || stderr.metadata().map(|m| m.len() > 65536).unwrap_or(true)
@@ -392,6 +408,10 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), ManagedError> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
             .map_err(|_| ManagedError::StorageUnavailable)?;
     }
+    // Owner-only: a protected DACL with one entry, full access for the
+    // current user, which the directory's files and folders inherit.
+    #[cfg(windows)]
+    rts::sys::fs::restrict_dir(path).map_err(|_| ManagedError::StorageUnavailable)?;
     Ok(())
 }
 
@@ -757,8 +777,8 @@ fn check_project_config_in(
         connection,
         ConnectionKind::NearAi | ConnectionKind::NearAiSignIn
     );
-    // OpenCode runs in pure mode with project config disabled.
-    if tool == ToolId::Opencode {
+    // OpenCode and Red Team run isolated with project config disabled.
+    if matches!(tool, ToolId::Opencode | ToolId::RedTeam) {
         return Ok(());
     }
     let project_root = cwd
@@ -769,7 +789,7 @@ fn check_project_config_in(
         let names: &[&str] = match tool {
             ToolId::Claude => &[".claude/settings.json", ".claude/settings.local.json"],
             ToolId::Codex => &[".codex/config.toml"],
-            ToolId::Opencode => &[],
+            ToolId::Opencode | ToolId::RedTeam => &[],
         };
         for name in names {
             let path = ancestor.join(name);
@@ -782,7 +802,7 @@ fn check_project_config_in(
                 return Err(ManagedError::Conflict);
             }
             match tool {
-                ToolId::Opencode => return Err(ManagedError::InvalidRequest),
+                ToolId::Opencode | ToolId::RedTeam => return Err(ManagedError::InvalidRequest),
                 ToolId::Claude => {
                     let value: serde_json::Value =
                         serde_json::from_slice(&bytes).map_err(|_| ManagedError::Conflict)?;
@@ -825,8 +845,28 @@ fn check_project_config_in(
                 }
                 ToolId::Codex => {
                     let text = std::str::from_utf8(&bytes).map_err(|_| ManagedError::Conflict)?;
-                    let value: toml::Value =
+                    let mut value: toml::Value =
                         toml::from_str(text).map_err(|_| ManagedError::Conflict)?;
+                    // A folderless launch lands at home, where Codex's personal
+                    // config is also visible as project config. An MCP server's
+                    // string environment entry is scoped to its child process.
+                    if ancestor == cwd
+                        && home
+                            .and_then(|path| std::fs::canonicalize(path).ok())
+                            .as_deref()
+                            == Some(cwd)
+                        && let Some(servers) = value
+                            .get_mut("mcp_servers")
+                            .and_then(toml::Value::as_table_mut)
+                    {
+                        for env in servers.iter_mut().filter_map(|(_, server)| {
+                            server.get_mut("env").and_then(toml::Value::as_table_mut)
+                        }) {
+                            if env.get("CODEX_HOME").is_some_and(toml::Value::is_str) {
+                                env.remove("CODEX_HOME");
+                            }
+                        }
+                    }
                     if codex_auth_override(&value) {
                         return Err(ManagedError::Conflict);
                     }
@@ -993,11 +1033,13 @@ fn codex_auth_override(value: &toml::Value) -> bool {
 }
 
 pub fn find_native(tool: ToolId) -> Result<PathBuf, ManagedError> {
-    find_native_named(match tool {
+    let name = match tool {
         ToolId::Claude => "claude",
         ToolId::Codex => "codex",
         ToolId::Opencode => "opencode",
-    })
+        ToolId::RedTeam => return Err(ManagedError::ToolUnavailable),
+    };
+    find_native_named(name)
 }
 
 fn find_native_named(name: &str) -> Result<PathBuf, ManagedError> {
@@ -1103,12 +1145,37 @@ fn executable_file(path: &Path) -> bool {
 /// Discovery reads filesystem metadata only; it never runs a tool or scans traces.
 /// `install_url` is the tool's setup guide from `crate::install_guides`.
 pub fn tools() -> serde_json::Value {
+    tools_with_red_team(false, false, None)
+}
+
+/// Like [`tools`], optionally appending the `red_team` row when it is supported on
+/// this OS.
+pub fn tools_with_red_team(
+    include_red_team: bool,
+    red_team_installed: bool,
+    host_problem: Option<super::red_team_host::HostProblem>,
+) -> serde_json::Value {
     use crate::install_guides::install_guide;
-    serde_json::json!([
-        {"tool": "claude", "installed": installed("claude"), "install_url": install_guide("claude-code")},
-        {"tool": "codex", "installed": installed("codex"), "install_url": install_guide("codex")},
-        {"tool": "opencode", "installed": installed("opencode"), "install_url": install_guide("opencode")}
-    ])
+    let mut rows = vec![
+        serde_json::json!({"tool": "claude", "installed": installed("claude"), "install_url": install_guide("claude-code")}),
+        serde_json::json!({"tool": "codex", "installed": installed("codex"), "install_url": install_guide("codex")}),
+        serde_json::json!({"tool": "opencode", "installed": installed("opencode"), "install_url": install_guide("opencode")}),
+    ];
+    if include_red_team {
+        let mut row = serde_json::json!({
+            "tool": "red_team",
+            "installed": red_team_installed,
+            "install_url": serde_json::Value::Null,
+        });
+        // Windows only: why this host cannot run Red Team, and whether the
+        // app offers "Enable Red Team" (everything but Windows Home).
+        if let Some(problem) = host_problem {
+            row["host_problem"] = serde_json::json!(problem);
+            row["enable_offered"] = serde_json::json!(problem.enable_offered());
+        }
+        rows.push(row);
+    }
+    serde_json::Value::Array(rows)
 }
 
 #[cfg(test)]
@@ -1125,6 +1192,58 @@ mod tests {
             std::fs::write(path, body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn codex_home_launch_accepts_a_personal_mcp_env_without_relaxing_auth_checks() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = std::fs::canonicalize(home.path()).unwrap();
+        let project = home_path.join("project");
+        let config = r#"
+[mcp_servers.fixture]
+command = "fixture"
+[mcp_servers.fixture.env]
+CODEX_HOME = "/personal-profile"
+"#;
+        for folder in [&home_path, &project] {
+            std::fs::create_dir_all(folder.join(".codex")).unwrap();
+            std::fs::write(folder.join(".codex/config.toml"), config).unwrap();
+        }
+        assert_eq!(
+            check_project_config_in(
+                ToolId::Codex,
+                ConnectionKind::NearAiSignIn,
+                &home_path,
+                Some(home.path()),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_project_config_in(
+                ToolId::Codex,
+                ConnectionKind::NearAiSignIn,
+                &project,
+                Some(home.path()),
+            ),
+            Err(ManagedError::Conflict)
+        );
+
+        for config in [
+            format!("model_provider = \"other\"\n{config}"),
+            format!("CODEX_HOME = \"/different-profile\"\n{config}"),
+            config.replace("\"/personal-profile\"", "false"),
+        ] {
+            std::fs::write(home_path.join(".codex/config.toml"), config).unwrap();
+            assert_eq!(
+                check_project_config_in(
+                    ToolId::Codex,
+                    ConnectionKind::NearAiSignIn,
+                    &home_path,
+                    Some(home.path()),
+                ),
+                Err(ManagedError::Conflict)
+            );
+        }
     }
 
     const NEAR_AI: [ConnectionKind; 2] = [ConnectionKind::NearAi, ConnectionKind::NearAiSignIn];
@@ -2002,5 +2121,74 @@ mod tests {
             .map(|handle| handle.join().unwrap())
             .collect();
         assert!(results.iter().all(Result::is_ok), "{results:?}");
+    }
+}
+
+#[cfg(test)]
+mod red_team_row_tests {
+    use super::*;
+    use crate::managed::red_team_host::HostProblem;
+
+    fn row(
+        include: bool,
+        installed: bool,
+        problem: Option<HostProblem>,
+    ) -> Option<serde_json::Value> {
+        tools_with_red_team(include, installed, problem)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["tool"] == "red_team")
+            .cloned()
+    }
+
+    #[test]
+    fn no_row_when_red_team_is_not_offered() {
+        assert!(row(false, false, None).is_none());
+    }
+
+    #[test]
+    fn the_row_carries_no_host_fields_without_a_problem() {
+        let row = row(true, true, None).unwrap();
+        assert_eq!(row["installed"], true);
+        assert!(row.get("host_problem").is_none());
+        assert!(row.get("enable_offered").is_none());
+    }
+
+    #[test]
+    fn the_row_names_the_host_problem_and_whether_enable_is_offered() {
+        let off = row(true, false, Some(HostProblem::HyperVMissing)).unwrap();
+        assert_eq!(off["host_problem"], "hyper_v_missing");
+        assert_eq!(off["enable_offered"], true);
+        let group = row(true, false, Some(HostProblem::NotInHyperVAdministrators)).unwrap();
+        assert_eq!(group["host_problem"], "not_in_hyper_v_administrators");
+        assert_eq!(group["enable_offered"], true);
+        let home = row(true, false, Some(HostProblem::HomeEdition)).unwrap();
+        assert_eq!(home["host_problem"], "home_edition");
+        assert_eq!(home["enable_offered"], false);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_private_directory_tests {
+    use super::*;
+
+    #[test]
+    fn a_private_directory_gets_a_protected_dacl_for_the_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("red-team");
+        private_directory(&path).unwrap();
+        rts::sys::fs::check_owner_only_dir(&path).unwrap();
+        // Again, over a directory that already exists.
+        private_directory(&path).unwrap();
+        rts::sys::fs::check_owner_only_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn a_link_or_a_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(private_directory(&file).is_err());
     }
 }

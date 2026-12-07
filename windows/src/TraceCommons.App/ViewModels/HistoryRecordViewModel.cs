@@ -85,6 +85,12 @@ public sealed class HistoryRecordViewModel
     /// <summary>The id <c>withdraw</c> takes, and the key the attempt is filed under.</summary>
     public string SubmissionId => _record.SubmissionId;
 
+    /// <summary>The record's status token, as the daemon sent it (W21's detail reads it).</summary>
+    public string Status => _record.Status;
+
+    /// <summary>Whether a withdrawal this session completed (the Mac's <c>withdrawals[id]</c> withdrawn).</summary>
+    public bool WithdrawnHere => _attempt?.State == WithdrawalState.Done;
+
     /// <summary>
     /// Which history folder this record belongs to.
     /// </summary>
@@ -173,6 +179,9 @@ public sealed class HistoryRecordViewModel
         ?? string.Empty;
 
     public bool HasCredit => CreditText.Length > 0;
+
+    /// <summary>The record's final credit, or null before it is scored.</summary>
+    public double? CreditFinal => _record.CreditPointsFinal;
 
     /// <summary>
     /// Whether the row offers a withdraw button. See

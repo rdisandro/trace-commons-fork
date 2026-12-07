@@ -47,6 +47,39 @@ dotnet build windows/src/TraceCommons.App/TraceCommons.App.csproj -p:Platform=x6
 `TC_FFI_LIB_DIR` overrides where the cdylib is looked for. It defaults to
 `target/debug` for the tests and `target/release` for the app.
 
+### Recorded samples and the parity gallery
+
+A Debug build reads the macOS app's recorded samples instead of a daemon when
+`TRACE_COMMONS_SAMPLE` is set (`src/TraceCommons.Interop/SampleDaemon.cs`), with
+the Mac's names and fallbacks: unset is the daemon, empty is `normalDay`, an
+unknown name is `normalDay` plus one log line, and `coreDown` fails every call.
+Every method without a recording is refused as `sample-unrecorded`. In sample
+mode the app never creates the state directory, starts or attaches a daemon or
+takes the lock, and opens the contribution queue rather than local Insights or
+first run. It also changes nothing else on the machine: it stays out of
+single-instancing (so it never hands itself to a running app), never points
+the `tracecommons` URL scheme at itself, offers no run-at-login switch, and
+never writes witness files (`Program.IsSampleLaunch`). Release builds compile
+the client out.
+
+`scripts/win-capture-samples.ps1` runs on the Windows test box. It refuses a
+Release build and refuses to start while any copy of the app is running. It
+captures each set in light and dark through `win-capture.ps1`, which captures
+the app's own window by its handle (never the screen) and logs the box's UTC
+time, the pid and whether the window was in the foreground. Captures are named
+`<set>-<tab>-<panes>-<appearance>.png` so `scripts/parity/gallery.sh` pairs them
+with the Mac's. Until the window has the Mac's tabs, each launch yields
+`<set>-traces-main-<appearance>.png`. Around every launch it reads the URL
+scheme, the Run values, the state directory and the sample temp directories,
+and fails the run if any changed; it also launches one set twice and requires
+two windows.
+
+`tests/TraceCommons.Interop.Tests/NativeBindingTests.cs` checks every
+`DllImport` of the cdylib against `trace_commons.h` (name, return and
+parameter kinds, calling convention) and that the loaded library exports every
+function the header declares. It pins the number of bindings (108); a change
+that binds a new export updates it.
+
 ## Things the ABI requires that are easy to get wrong
 
 All four are enforced in `TcDaemon`; they are listed here because each one
@@ -113,14 +146,19 @@ The release job publishes two objects to the public bucket:
 | Object | Content type | Cache-Control |
 | --- | --- | --- |
 | `windows/<MSBuild-produced package filename>.msix` | `application/msix` | `public, max-age=31536000, immutable` |
-| `windows/TraceCommons.appinstaller` | `application/appinstaller` | `no-cache, max-age=0` |
+| `windows/NearAIGateway.appinstaller` | `application/appinstaller` | `no-cache, max-age=0` |
 
 The package is uploaded before the feed, so there is never a window in which
 the feed names an object that is not there yet. The feed is uncacheable on
 purpose: a cached `.appinstaller` is a release nobody receives.
 
+The feed's `AppInstaller` `Uri` is its own address
+(`make-appinstaller.ps1 -FeedName`). Until 1.0.13 the feed was
+`TraceCommons.appinstaller`; that file stays in the bucket at 1.0.13 until
+someone removes it, and no workflow step deletes it.
+
 Contributors install once from
-`https://storage.googleapis.com/tracecommons-flatpak/windows/TraceCommons.appinstaller`.
+`https://storage.googleapis.com/tracecommons-flatpak/windows/NearAIGateway.appinstaller`.
 After that Windows checks the feed on app launch, at most once every 8 hours,
 and again every 8 hours in the background whether or not the app was opened.
 The app additionally surfaces a banner and an apply-now action, which drains
@@ -201,6 +239,14 @@ administrator rights. The MSIX declares `TraceCommonsStartup` through the
 `Windows.ApplicationModel.StartupTask` to read or change it. It never writes
 the Run key from inside `WindowsApps`.
 
+A launch at login starts in the tray, as the Mac's login item does: the Run
+entry carries `--at-login` (`AutostartCommand.For`) and the packaged task
+arrives as a `StartupTask` activation. The daemon and its feature flags start
+without the window; the window opens only when the start is refused or setup
+is unfinished (`AutostartCommand.OpensAfterQuietStart`), or when there is no
+tray icon or an invite. An entry written before the argument existed is
+rewritten at the next launch (`RunAtLogin.Refresh`).
+
 Both registrations appear in Windows' Startup Apps surface. If a contributor
 disables the packaged task there, the API reports `DisabledByUser`; Settings
 shows where to turn it back on and does not pretend that the app can override
@@ -221,7 +267,7 @@ reachable from a unit test. In an interactive session on Windows Server 2022:
   user's bracket top left, the agent's answer bottom right, and the attention
   dot in the top-right quadrant both brackets leave empty.
 - `TrackPopupMenuEx` drew the original short menu (disabled header,
-  `Open Trace Commons`, the run-at-login toggle, `Quit…`) and
+  `Open` and the app's name, the run-at-login toggle, `Quit…`) and
   returned cleanly when dismissed with Escape. The expanded menu still needs
   the same interactive VM pass.
 - The digest arrived with the shared spec's wording, under the mark as its app
@@ -249,11 +295,9 @@ is a flat one-label-to-one-banner table with no ordering in it at all, and the
 view model stores whichever label arrived. The Linux shell's `render_health`
 records the same rule; the macOS `HealthCopy` is the same table again.
 
-Two copy rules from the shared design bind every sentence, and
-`QueueFrameCopyTests` holds them to both: **never name the mechanism**
-("privacy filter", "claim", "ingest", "canary" and "PII" are internal words),
-and **always state the data consequence** ("nothing has been lost", "your queue
-is safe", "rather than going out unscanned"). A label this build has never
+One copy rule from the shared design binds every sentence, and
+`QueueFrameCopyTests` holds them to it: **never name the mechanism**
+("privacy filter", "claim", "ingest", "canary" and "PII" are internal words). A label this build has never
 heard of gets the sentence that is true of every blocking label; it is never
 echoed back as the explanation, because a label is an internal name and
 printing it would breach the first rule by the most direct route available.

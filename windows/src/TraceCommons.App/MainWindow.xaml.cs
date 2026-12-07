@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Media;
 using TraceCommons.App.Controls;
 using TraceCommons.App.ViewModels;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 
 namespace TraceCommons.App;
 
@@ -87,7 +88,6 @@ public sealed partial class MainWindow : Window
     /// surface to watch for a scroll settling even though the per-row
     /// realization signal below now comes from the inner control.
     /// </summary>
-    private ScrollViewer? _queueScrollViewer;
 
     /// <summary>
     /// Coalesces every visibility-worthy signal -- a row realizing or being
@@ -97,12 +97,19 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private readonly DispatcherQueueTimer _visibilityDebounceTimer;
 
-    private OnboardingWindow? _onboarding;
-    private OnboardingWindow? _automaticOnboarding;
+    private FirstRunWindow? _onboarding;
+    private SessionRootsWindow? _sessionRoots;
+    private FirstRunWindow? _automaticOnboarding;
     private readonly PendingInviteActivation _redirectedInvite = new();
     private bool _activationDaemonAvailable;
     private bool _activationReady;
     private bool _closed;
+
+    // Layout passes, frames and queued work can land after the close, where
+    // reading Content throws and ends the process.
+    private readonly WindowRootLatch<XamlRoot> _rootLatch;
+
+    private XamlRoot? OpenRoot => _rootLatch.WhileOpen();
 
     private bool _quitConfirmed;
 
@@ -120,20 +127,15 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-
-        // The mark and the app name live in the title bar, which means the
-        // window has to own that bar rather than let the system draw it. The
-        // caption buttons stay the system's: only their background is cleared,
-        // so the chrome colour runs behind them and they keep snap layouts,
-        // the window menu and their own accessibility behaviour.
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
-        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
-        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        _rootLatch = new WindowRootLatch<XamlRoot>(() => Content?.XamlRoot);
+        FollowAppearance();
 
         // DispatcherQueue.GetForCurrentThread() on the UI thread is the queue
         // every event hop targets.
         _host = new DaemonHost(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+        // reengage_due is declared only while the tray can show it: the
+        // daemon stamps its caps only while a renderer is declared.
+        _host.AcceptedEvents = ReengageNotice.AcceptedEvents(_tray.IsPresent);
         ViewModel = new MainViewModel(_host, new AppUpdater(_host));
         ViewModel.PropertyChanged += (_, change) =>
         {
@@ -141,11 +143,17 @@ public sealed partial class MainWindow : Window
                 (InsightsPane.Content as InsightsView)?.Deactivate();
             if (change.PropertyName == nameof(MainViewModel.ShowingMissionDrafts) && !ViewModel.ShowingMissionDrafts)
                 (MissionDraftsPane.Content as MissionDraftsView)?.Deactivate();
+            // The Private AI tab reads and follows the ledger only while shown (W19).
+            if (change.PropertyName is null or "" or nameof(MainViewModel.ShowingPrivateInference)
+                && PrivateInferencePane.Content is PrivateInferenceView privateAI)
+            {
+                if (ViewModel.ShowingPrivateInference) privateAI.ActivateMacSections();
+                else privateAI.DeactivateMacSections();
+            }
         };
 
         // Found once the template is realized, not here: the ScrollViewer
         // inside a ListView's default template does not exist before Loaded.
-        QueueListView.Loaded += OnQueueListViewLoaded;
 
         // The tray reflects daemon state and never drives it: it re-reads
         // status on the same events the queue does rather than being told
@@ -153,14 +161,43 @@ public sealed partial class MainWindow : Window
         _host.QueueChanged += OnTrayWorthyChange;
         _host.StatusChanged += OnTrayWorthyChange;
         _host.DigestDue += OnDigestDue;
+        _host.ReengageDue += OnReengageDue;
+
+        // The daemon's feature flags, read as the Mac reads them: at start,
+        // on its change event (and after a lag or resync), and after a wake.
+        // Insights shows Skills while insights_skills is on.
+        _flags = new FeatureFlagGate(ReadsNoFlags() ? null : (method, parameters) => _host.CallAsync(method, parameters));
+        _flags.Changed += OnFeatureFlagsChanged;
+        _host.Started += () => { _flags.Reset(); _ = _flags.RefreshAsync(); };
+#if DEBUG
+        // A sample's host never starts: read the extra's flags once.
+        if (_host.IsSample && !ReadsNoFlags())
+        {
+            _ = _flags.RefreshAsync();
+        }
+#endif
+        _host.FeatureFlagsChanged += () => _ = _flags.RefreshAsync();
+        WindowMinimumSize.Resumed += () => _host.Dispatcher.TryEnqueue(() => _ = _flags.RefreshAfterWakeAsync());
+#if DEBUG
+        _flags.Changed += TraceFeatureFlags;
+        WindowMinimumSize.Resumed += () => TraceFeatureFlagsLine("wake");
+#endif
+        WindowClocks.Changed += running =>
+        {
+            if (InsightsPane.Content is InsightsView insights) insights.ViewModel.SetClocksRunning(running);
+        };
         _tray.OpenRequested += OnTrayOpenRequested;
+        _tray.BalloonClicked += OnTrayBalloonClicked;
         _tray.ReviewRequested += OnTrayReviewRequested;
         _tray.SettingsRequested += OnTraySettingsRequested;
+        _tray.AboutRequested += OnTrayAboutRequested;
         _tray.PrivateInferenceRequested += OnTrayPrivateInferenceRequested;
         _tray.PrivateInferenceStopRequested += OnTrayPrivateInferenceStopRequested;
         _tray.PauseRequested += OnTrayPauseRequested;
         _tray.ResumeRequested += OnTrayResumeRequested;
         _tray.QuitRequested += OnTrayQuitRequested;
+        _tray.Readded += () => _ = RefreshTrayAsync();
+        InitializeHome();
 
         AppWindow.Closing += OnAppWindowClosing;
         Closed += OnClosed;
@@ -176,66 +213,158 @@ public sealed partial class MainWindow : Window
         _visibilityDebounceTimer.Interval = TimeSpan.FromMilliseconds(200);
         _visibilityDebounceTimer.IsRepeating = false;
         _visibilityDebounceTimer.Tick += (_, _) => RecomputeVisiblePreviews();
+
+        // The Monitor window's shell: toolbar row, tabs, panes, notices,
+        // keyboard map and clocks (MainWindow.Shell.cs).
+        InitializeShell();
+
+        // Gateway Chat's routing, behind chat_main_experience (MainWindow.Chat.cs).
+        InitializeChat();
+
+        // Last, once every handler on the host's events is in place.
+        StartDaemonAtLaunch();
     }
 
-    /// <summary>Hide to a reachable tray; otherwise confirm before stopping the daemon.</summary>
+    /// <summary>
+    /// The daemon's feature flags (<see cref="FeatureFlagGate"/>). Every flag
+    /// reads off until a snapshot of this build arrives.
+    /// </summary>
+    private readonly FeatureFlagGate _flags;
+
+#if DEBUG
+    /// <summary>
+    /// Debug builds only, and only when <c>TC_DEBUG_FEATURE_FLAGS_LOG</c>
+    /// names a file: one line per snapshot the window holds, for checking the
+    /// reader against a real daemon on a Windows box. Nothing on screen.
+    /// </summary>
+    private void TraceFeatureFlags()
+    {
+        FeatureFlagSnapshot? s = _flags.Current;
+        TraceFeatureFlagsLine(s is null
+            ? "none"
+            : $"instance={s.InstanceId} generation={s.Generation} source={s.Source} "
+              + $"{FeatureFlagGate.InsightsSkills}={_flags.IsEnabled(FeatureFlagGate.InsightsSkills)} "
+              + $"unknown_flag={_flags.IsEnabled("no_such_flag")} flags=[{string.Join(",", System.Linq.Enumerable.Select(s.Flags, f => f.Key + ":" + f.Value.Enabled))}]");
+    }
+
+    /// <summary>One line in the Debug flags log, when <c>TC_DEBUG_FEATURE_FLAGS_LOG</c> names a file.</summary>
+    private void TraceFeatureFlagsLine(string line)
+    {
+        string? path = Environment.GetEnvironmentVariable("TC_DEBUG_FEATURE_FLAGS_LOG");
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            System.IO.File.AppendAllText(path, $"{DateTime.UtcNow:O} host_generation={_host.ConnectionGeneration} {line}\n");
+        }
+        catch (Exception)
+        {
+        }
+    }
+#endif
+
+    /// <summary>A sample window asks no daemon for flags: every flag is off, as on the Mac.</summary>
+    private bool ReadsNoFlags()
+    {
+#if DEBUG
+        // A sample reads no flags, unless its extra records a snapshot
+        // (skillsHome: Insights > Skills).
+        return _host.IsSample && SampleDaemon.FromEnvironment()?.AnswersFlags != true;
+#else
+        return false;
+#endif
+    }
+
+    /// <summary>
+    /// Hide to a reachable tray; otherwise, with <c>chat_main_experience</c>
+    /// off, confirm before stopping the daemon, as before Chat; with it on,
+    /// keep running hidden (owner, 2026-12-07, <see cref="CloseBehavior"/>).
+    /// </summary>
     private async void OnAppWindowClosing(
         Microsoft.UI.Windowing.AppWindow sender,
         Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
     {
-        var outcome = CloseBehavior.OnWindowClose(_quitConfirmed, _tray.IsPresent, _quitDialogOpen);
+        var outcome = CloseBehavior.OnWindowClose(_quitConfirmed, _tray.IsPresent, _quitDialogOpen, ChatVisible, ChatOn);
         if (outcome == CloseRequestOutcome.Quit)
         {
             return;
         }
 
-        // Cancel synchronously before awaiting any confirmation.
-        args.Cancel = true;
-        if (outcome == CloseRequestOutcome.HideToTray)
+        // Nothing live to stop: let this close go through as it is, rather
+        // than cancelling it and closing again from inside this handler.
+        if (outcome == CloseRequestOutcome.AskToQuit && !ViewModel.PrivateInferenceQuitStops)
         {
-            AppWindow.Hide();
+            _quitConfirmed = true;
+            return;
         }
-        else if (outcome == CloseRequestOutcome.AskToQuit)
+
+        // Cancel synchronously before awaiting any confirmation. The Monitor
+        // owns the daemon and the tray: otherwise it is hidden, never closed.
+        args.Cancel = true;
+        switch (outcome)
         {
-            await ConfirmQuitAsync();
+            case CloseRequestOutcome.AskToQuit:
+                await ConfirmQuitAsync();
+                break;
+            case CloseRequestOutcome.HideToTray:
+            case CloseRequestOutcome.KeepRunningHidden:
+            case CloseRequestOutcome.CloseThisWindowOnly:
+                // AppWindow.Hide raises no visibility change: the clocks are told.
+                SetHiddenToTray(true);
+                AppWindow.Hide();
+                if (outcome == CloseRequestOutcome.CloseThisWindowOnly)
+                {
+                    // Chat visible (chat_main_experience only): Chat takes the
+                    // keyboard (MonitorWindowView.swift:1306-1358).
+                    ReturnFocusToChat();
+                }
+
+                break;
         }
     }
 
     private async Task ConfirmQuitAsync()
     {
-        if (_quitDialogOpen)
+        // Queued from the tray, so it can run after the window has closed,
+        // where reading its content would throw.
+        if (_quitDialogOpen || _closed)
         {
             return;
         }
 
-        // What quitting costs, said before it happens, in the core's words
-        // (quit_copy.rs, via tc_quit_prompt_json). Picking the wrong sentence
-        // "is a lie about whether the machine is still watching", so the core
-        // chooses it from the handle: this app HOSTS the daemon in-process,
-        // so while it runs the prompt says quitting stops the watcher, and
-        // with none started it says only what is true without one. This
-        // window used to hand-type the hosting sentence for both cases.
-        //
-        // Null only if the core could not produce a prompt at all. That is
-        // refused like any other failure to confirm below: a quit that was
-        // never confirmed is not read as a yes.
-        if (_host.QuitPrompt() is not { } prompt)
+        // Ask only when quitting would stop something live, in one sentence
+        // from the core (quit_copy.rs, via tc_quit_reason_prompt_json).
+        // Anything else quits at once (owner, 2026-11-12). A prompt that
+        // cannot be read while something is live refuses the quit: a quit
+        // that was never confirmed is not read as a yes.
+        QuitDecision decision = QuitPrompt.Decide(
+            stopsCompute: false,
+            stopsPrivateAI: ViewModel.PrivateInferenceQuitStops,
+            out QuitPrompt? prompt);
+        if (decision == QuitDecision.QuitNow)
+        {
+            // Reached from the tray, outside any Closing handler; the
+            // window's own close never gets here with nothing live.
+            _quitConfirmed = true;
+            Close();
+            return;
+        }
+
+        if (prompt is null)
         {
             return;
         }
 
+        if (OpenRoot is not XamlRoot quitRoot)
+        {
+            return;
+        }
+
+        BringForward();
         var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
         {
-            XamlRoot = Content.XamlRoot,
+            XamlRoot = quitRoot,
             Title = prompt.Title,
-            // The extra sentence is the Rust's too, and it is added only
-            // while the switch is on: with the listener inside this process,
-            // quitting stops answering model calls as well as stopping the
-            // watcher, and the quit body does not cover that. A contributor
-            // who never turned it on is not warned about losing it.
-            Content = ViewModel.PrivateInferenceQuitDetail is { } stopsRouting
-                ? prompt.Body + "\n\n" + stopsRouting
-                : prompt.Body,
+            Content = prompt.Body,
             PrimaryButtonText = prompt.Confirm,
             CloseButtonText = prompt.Cancel,
             DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,
@@ -310,52 +439,137 @@ public sealed partial class MainWindow : Window
     public MainViewModel ViewModel { get; }
 
     /// <summary>
-    /// Starts with local Insights. Contribution startup remains an explicit
-    /// action and retains the existing source declaration and enrollment gates.
+    /// Opens Home while the daemon starts in the background.
+    /// The contribution screens keep the existing source declaration and
+    /// enrollment gates: a daemon refused for undeclared sources is asked
+    /// for them when one of those screens opens.
     /// </summary>
     private void OnFirstActivated(object sender, WindowActivatedEventArgs args)
     {
         Activated -= OnFirstActivated;
-        ShowInsightsPane();
+#if DEBUG
+        // A recorded sample opens on the contribution panes, as it always has
+        // (the captures' opening tab, win-capture-samples.ps1); its Insights
+        // opens from the tab, over the sample service (CreateInsightsModel).
+        if (_host.IsSample)
+        {
+            OpenSampleLanding();
+            return;
+        }
+#endif
+        // A tray action may already have selected a destination.
+        if (!ViewModel.HasSelectedPane) OpenTab(MonitorTab.Home);
+        // A device never set up opens first run on its own, over the current pane;
+        // one that has finished it keeps the quiet landing.
+        if (global::TraceCommons.Interop.FirstRun.FirstRunOnLaunch.Wanted(OnboardingState.Default().AnyComplete()))
+        {
+            _ = OpenFirstRunOnFirstLaunchAsync();
+        }
     }
 
-    private bool _contributionStartupAttempted;
-    private bool _contributionStartupBusy;
-    private async Task<bool> StartContributionsAsync()
+    /// <summary>
+    /// Runs the contribution startup's gates without changing panes: a daemon
+    /// refused for undeclared sources opens first run, a started daemon that is
+    /// not set up opens it too.
+    /// </summary>
+    private async Task OpenFirstRunOnFirstLaunchAsync()
     {
-        if (_contributionStartupBusy) return false;
-        _contributionStartupBusy = true;
         try
         {
-            if (!_contributionStartupAttempted)
-            {
-                await ViewModel.InitializeAsync();
-                _contributionStartupAttempted = _host.IsRunning || ViewModel.NeedsSessionRoots;
-                if (_closed) return false;
-                _activationReady = ViewModel.NeedsSessionRoots;
-                OfferNextRedirectedInvite();
-                if (_host.IsRunning) await ContinueStartupAsync();
-            }
-            if (ViewModel.NeedsSessionRoots)
-            {
-                await ShowSessionRootsAsync();
-                return false;
-            }
-            bool started = !_closed && _host.IsRunning;
-            if (!started && !_closed)
-            {
-                // A start failure that is not "session roots undeclared" --
-                // for example ViewModel.StatusText's "another instance may
-                // already be running" -- must still reach the contributor.
-                // Before Insights became the default landing pane, Queue was
-                // already on screen and its header chip showed that message;
-                // navigate there now so a click from any pane still surfaces
-                // it instead of doing nothing.
-                ViewModel.ShowQueue();
-            }
-            return started;
+            // The core, not the wrapper: this start is automatic and a failed one
+            // must not move the person to a blank Traces pane.
+            await StartContributionsCoreAsync();
         }
-        finally { _contributionStartupBusy = false; }
+        catch (Exception exception)
+        {
+            // Never a second failure at launch; recorded for the next look.
+            CrashGuard.Log.Record("first-launch", exception);
+        }
+    }
+
+    private Task<bool>? _launchDaemonStart;
+
+    /// <summary>
+    /// The Mac starts its daemon at launch and reads its feature flags then
+    /// (AppModel.swift:1782, :2085), whichever screen is open and whether or
+    /// not a window ever shows, so this starts one from the constructor:
+    /// a launch whose window is never activated (to the tray, at login)
+    /// still reads the flags, on the host's Started. Insights needs no
+    /// daemon, but the flags it gates Skills on come from it. Quietly: a
+    /// refusal leaves no daemon and every flag off, as on the Mac, and
+    /// nothing on screen; the contribution start still asks for the sources
+    /// and reports its own failure. The watcher starts at launch too, as on
+    /// the Mac. A recorded sample starts from its landing instead.
+    /// </summary>
+    private void StartDaemonAtLaunch()
+    {
+#if DEBUG
+        if (_host.IsSample)
+        {
+            return;
+        }
+#endif
+        _launchDaemonStart = LaunchDaemonStart.StartQuietlyAsync(() => _host.StartAsync());
+    }
+
+#if DEBUG
+    private async void OpenSampleLanding()
+    {
+        if (await StartContributionsAsync()) ViewModel.ShowQueue();
+    }
+#endif
+
+    private bool _contributionStartupAttempted;
+    private readonly SingleFlight<bool> _contributionStartup = new();
+
+    /// <summary>
+    /// The contribution startup, one at a time. A caller that arrives while it
+    /// runs (a click on Queue, History, Settings or Private AI during the first
+    /// launch's startup, which includes a network update check) joins it and
+    /// gets its result; a flag that answered "false" to it dropped the click.
+    /// </summary>
+    private Task<bool> StartContributionsCoreAsync() => _contributionStartup.Run(RunContributionStartupAsync);
+
+    /// <summary>
+    /// The contribution startup for a person's click: the start, and when it
+    /// failed for a reason other than undeclared roots, Queue is shown so its
+    /// header says why. (The automatic start at first launch uses
+    /// <see cref="StartContributionsCoreAsync"/> and never moves the person off
+    /// the pane they are on.)
+    /// </summary>
+    private async Task<bool> StartContributionsAsync()
+    {
+        bool started = await StartContributionsCoreAsync();
+        if (!started && !ViewModel.NeedsSessionRoots && !_closed)
+        {
+            // A start failure that is not "session roots undeclared" -- for
+            // example ViewModel.StatusText's "another instance may already be
+            // running" -- must still reach the contributor: Queue's status row
+            // shows that message, so a click from any pane navigates there
+            // instead of doing nothing.
+            ViewModel.ShowQueue();
+        }
+
+        return started;
+    }
+
+    private async Task<bool> RunContributionStartupAsync()
+    {
+        if (!_contributionStartupAttempted)
+        {
+            await ViewModel.InitializeAsync();
+            _contributionStartupAttempted = _host.IsRunning || ViewModel.NeedsSessionRoots;
+            if (_closed) return false;
+            _activationReady = ViewModel.NeedsSessionRoots;
+            OfferNextRedirectedInvite();
+            if (_host.IsRunning) await ContinueStartupAsync();
+        }
+        if (ViewModel.NeedsSessionRoots)
+        {
+            await ShowSessionRootsAsync();
+            return false;
+        }
+        return !_closed && _host.IsRunning;
     }
 
     /// <summary>
@@ -363,52 +577,73 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task ContinueStartupAsync()
     {
-        // After the queue is on screen, not before. The update check is a
-        // network round trip through the deployment service and nothing
-        // about it should stand between a contributor and the sessions they
-        // opened the app to review.
-        await ViewModel.CheckForUpdateAsync();
+        await RefreshNotifyOffersAsync();
 
         await RefreshTrayAsync();
+        RefreshHomeIfShown();
         await ShowOnboardingIfNeededAsync();
         OfferNextRedirectedInvite();
+
+        // After the startup, and not waited for. The update check is a network
+        // round trip through the deployment service: nothing about it may stand
+        // between a contributor and the sessions they opened the app to review,
+        // and a click that joins this startup (SingleFlight) must not wait on it.
+        // Observed, so a failure is logged and never reaches the UI.
+        _ = Observed.Run(ViewModel.CheckForUpdateAsync(), "update-check");
     }
 
     /// <summary>
-    /// Asks which session folders to watch, then resumes startup.
+    /// No session roots yet. On a device never set up, the first run asks,
+    /// on its Tools step, and starts the daemon there, as the Mac's does
+    /// (W7); the startup this window could not finish resumes once it has.
+    /// A device set up before keeps the roots window.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// A window rather than a page: until this is answered there is no daemon,
-    /// so the queue behind it has nothing to show and no menu it offers would
-    /// work.
-    /// </para>
-    /// <para>
-    /// Discovery runs on a background thread. It counts session files
-    /// recursively under both stores, which on a working developer's machine
-    /// is thousands of them, and that is a visible hang if it happens on the
-    /// UI thread. Same reasoning as the daemon start above.
-    /// </para>
+    /// A window rather than a page: until this is answered there is no
+    /// daemon, so the queue behind it has nothing to show. Discovery runs on
+    /// a background thread: it counts session files recursively, which is a
+    /// visible hang on the UI thread.
     /// </remarks>
     private async Task ShowSessionRootsAsync()
     {
+        OnboardingState onboarding = OnboardingState.Default();
+        if (!onboarding.AnyComplete())
+        {
+            OpenOnboarding(onboarding, automatic: true).Activate();
+            return;
+        }
+
+        // Set up before, roots since withdrawn: only the roots are asked.
         IReadOnlyList<SourceCandidate> candidates = await Task
             .Run(SourceDiscovery.ProbeThisMachine)
             .ConfigureAwait(true);
 
         var roots = new SessionRootsWindow(_host, candidates);
         roots.Declared += OnSessionRootsDeclared;
+        _sessionRoots = roots;
+        roots.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_sessionRoots, roots)) _sessionRoots = null;
+        };
         roots.Activate();
     }
 
     private async void OnSessionRootsDeclared()
     {
-        // The daemon is up now, so the queue window needs the first snapshot
-        // it could not load, and then the startup it did not finish.
-        _activationReady = false;
-        ViewModel.SessionRootsDeclared();
-        await ViewModel.RefreshAsync();
-        await ContinueStartupAsync();
+        // async void because this is an event handler; nothing may escape it.
+        try
+        {
+            // The daemon is up now, so the queue window needs the first snapshot
+            // it could not load, and then the startup it did not finish.
+            _activationReady = false;
+            ViewModel.SessionRootsDeclared();
+            await ViewModel.RefreshAsync();
+            await ContinueStartupAsync();
+        }
+        catch (Exception exception)
+        {
+            CrashGuard.Log.Record("roots-declared", exception);
+        }
     }
 
     /// <summary>
@@ -437,11 +672,22 @@ public sealed partial class MainWindow : Window
             Task<DaemonResponse> rollupTask = _host.CallAsync(DaemonProtocol.Methods.HistoryRollup);
             Task<DaemonResponse> projectsTask = _host.CallAsync(DaemonProtocol.Methods.ListProjects);
 
+            // The NEAR AI balance, for credit arriving live (W12): read with
+            // the tray's other reads, so an arrival is noticed whichever page
+            // is on screen (AppModel.recordBalanceStatus).
+            Task<DaemonResponse> balanceTask = _host.CallAsync(DaemonProtocol.Methods.NearAiBalance);
+
+            ObserveBalanceWhenRead(balanceTask);
+
             await Task.WhenAll(statusTask, pendingTask, rollupTask, projectsTask)
                 .ConfigureAwait(true);
 
             if (statusTask.Result.ResultAs<DaemonStatus>() is not DaemonStatus status)
             {
+                // A status that could not be read draws the unavailable
+                // strip, never the last one (MenuPanelStatus.condition).
+                (Strip down, StripMarkWords? none) = TrayStrip.FromStatus(null);
+                _tray.ShowStrip(down, none);
                 return;
             }
 
@@ -465,7 +711,19 @@ public sealed partial class MainWindow : Window
                 _trayPending,
                 _trayRollup,
                 _trayProjects);
-            _tray.Update(menu, status.IsHealthy);
+            (Strip strip, StripMarkWords? words) = TrayStrip.FromStatus(status);
+            // The header and tooltip read health by the same rule as the
+            // icon (TrayStrip.Unhealthy, the Mac's model.health).
+            _tray.Update(menu, !TrayStrip.Unhealthy(status), strip, words);
+            FeedHome(status, _trayRollup, _trayPending);
+
+            // Settled Trace credit arriving live (BalanceArrival.Tracker,
+            // AppModel.swift:2168): even when not signed in to NEAR AI.
+            NoteCreditScope(status.AccountScope);
+            if (rollupTask.Result.ResultAs<HistoryRollup>() is { } settled)
+            {
+                ObserveCreditFinal(settled.CreditFinal);
+            }
         }
         finally
         {
@@ -547,10 +805,80 @@ public sealed partial class MainWindow : Window
             lines.Add(contributed);
         }
 
-        if (lines.Count > 0)
+        if (lines.Count > 0 && _tray.ShowDigest(string.Join("\n", lines)))
         {
-            _tray.ShowDigest(string.Join("\n", lines));
+            // The balloon on screen is the digest now; a click on it only
+            // raises the window.
+            _balloonClick = null;
         }
+    }
+
+    /// <summary>
+    /// What a click on the balloon now on screen does: a re-engagement
+    /// notice's default action, or null (the digest, or nothing shown),
+    /// which only raises the window.
+    /// </summary>
+    private NudgeClick? _balloonClick;
+
+    /// <summary>
+    /// A re-engagement notification (W17-D2; <c>Notifier.postReengage</c>):
+    /// the daemon's title and body, unchanged. The daemon has already decided
+    /// it is due, under the kind's switch, the master switch and its caps, so
+    /// nothing here gates it again.
+    /// </summary>
+    private void OnReengageDue(ReengageNotice notice)
+    {
+        if (_tray.ShowNotice(notice.Title, notice.Body))
+        {
+            _balloonClick = notice.Click;
+        }
+    }
+
+    /// <summary>
+    /// A click on the balloon: a re-engagement notice's default action (its
+    /// request, then its place), as the Mac's notification click does; for
+    /// the digest, or a notice without one, the window is raised.
+    /// </summary>
+    private void OnTrayBalloonClicked()
+    {
+        _host.Dispatcher.TryEnqueue(async () =>
+        {
+            NudgeClick? click = _balloonClick;
+            _balloonClick = null;
+            if (click is null)
+            {
+                OpenApp(null);
+                return;
+            }
+
+            if (click.Request is { } request)
+            {
+                // Best effort, as on the Mac: a refused stamp still opens the place.
+                await _host.CallAsync(request.Method, request.ParamsJson);
+            }
+
+            switch (click.Destination)
+            {
+                case NudgeDestination.History:
+                    if (await StartContributionsAsync())
+                    {
+                        HistoryPane.Content ??= NewHistoryView();
+                        ViewModel.ShowHistory();
+                    }
+
+                    break;
+                case NudgeDestination.PrivateAI:
+                    ShowPrivateInferencePane();
+                    break;
+                default:
+                    // Traces. This window has no idle-only filter, so the
+                    // idle kind opens the whole queue.
+                    ViewModel.ShowQueue();
+                    break;
+            }
+
+            BringForward();
+        });
     }
 
     /// <summary>
@@ -566,10 +894,8 @@ public sealed partial class MainWindow : Window
     {
         // Marshalled onto the UI thread: the tray's window procedure runs on
         // whichever thread pumped its message, which is not this one.
-        _host.Dispatcher.TryEnqueue(() =>
-        {
-            BringForward();
-        });
+        // The generic open: Chat while chat_main_experience is on.
+        _host.Dispatcher.TryEnqueue(() => OpenApp(null));
     }
 
     private void OnTrayReviewRequested()
@@ -583,11 +909,7 @@ public sealed partial class MainWindow : Window
 
     private void OnTraySettingsRequested()
     {
-        _host.Dispatcher.TryEnqueue(() =>
-        {
-            ShowSettingsPane();
-            BringForward();
-        });
+        _host.Dispatcher.TryEnqueue(ShowSettingsWindow);
     }
 
     private void OnTrayPauseRequested(PauseDuration duration)
@@ -600,16 +922,69 @@ public sealed partial class MainWindow : Window
         _host.Dispatcher.TryEnqueue(async () => await ViewModel.ResumeAsync());
     }
 
+    /// <summary>Whether the tray icon made it into the notification area, so a launch may stay in it.</summary>
+    internal bool TrayPresent => _tray.IsPresent;
+
+    /// <summary>
+    /// A launch at login (<see cref="AutostartCommand.IsLoginLaunch"/>): the
+    /// window stays hidden and the tray holds the app, as the Mac's login
+    /// item opens nothing. The daemon and its flags start as the first
+    /// showing would start them; that showing, from the tray or a second
+    /// launch, joins the start already made.
+    /// </summary>
+    internal async Task StartInTrayAsync()
+    {
+        SetHiddenToTray(true);
+        bool started = await LaunchDaemonStart.StartQuietlyAsync(() => _host.StartAsync());
+        if (_closed)
+        {
+            return;
+        }
+
+        bool setupComplete = false;
+        if (started)
+        {
+            DaemonResponse status = await _host.CallAsync(DaemonProtocol.Methods.Status).ConfigureAwait(true);
+            setupComplete = !status.IsError && OnboardingState.Default().IsSetupComplete(status.ResultAs<DaemonStatus>());
+        }
+
+        if (_closed)
+        {
+            return;
+        }
+
+        if (AutostartCommand.OpensAfterQuietStart(started, setupComplete))
+        {
+            OpenApp(null);
+            return;
+        }
+
+        // The tray is the whole app now: it shows the daemon's state at
+        // once rather than waiting for the next status event.
+        await RefreshTrayAsync();
+    }
+
     internal void BringForward()
     {
         AppWindow.Show();
+        SetHiddenToTray(false);
         Activate();
     }
 
     internal void ReceiveActivation(string? invite)
     {
         if (_closed) return;
-        BringForward();
+        if (invite is null)
+        {
+            // A second launch is the generic open, as the Mac's Dock reopen is
+            // (AppDelegate.swift:124): Chat while chat_main_experience is on.
+            OpenApp(null);
+        }
+        else
+        {
+            BringForward();
+        }
+
         _redirectedInvite.Receive(invite);
         OfferNextRedirectedInvite();
     }
@@ -637,32 +1012,60 @@ public sealed partial class MainWindow : Window
         onboarding.Activate();
     }
 
-    private OnboardingWindow OpenOnboarding(OnboardingState state, bool automatic = false)
+    private FirstRunWindow OpenOnboarding(OnboardingState state, bool automatic = false)
     {
         if (_onboarding is not null)
         {
             if (!automatic) _automaticOnboarding = null;
             return _onboarding;
         }
-        var onboarding = new OnboardingWindow(_host, state);
+        var onboarding = new FirstRunWindow(_host, state);
+        onboarding.DaemonStarted += OnSessionRootsDeclared;
+        // Start turned Train coding models on: the offer waits for the
+        // hand-off to this window (AppModel.swift:5049-5058).
+        onboarding.ConsentScopesConfirmed += OnFirstRunConsentScopesConfirmed;
+        // A refused grant finished on Ask: the first run's last line, said
+        // on the queue pane once its window has gone (AppModel.firstRunNotice).
+        onboarding.Finished += line =>
+        {
+            if (line is not null)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    ViewModel.ShowQueue();
+                    ViewModel.ShowNotice(line);
+                });
+            }
+        };
         _onboarding = onboarding;
         _automaticOnboarding = automatic ? onboarding : null;
         onboarding.Closed += async (_, _) =>
         {
+            // Closed because the app is quitting: nothing of this window's is
+            // left to offer or to redirect to.
+            if (_closed) return;
             await onboarding.CloseCompletion;
             if (ReferenceEquals(_onboarding, onboarding)) _onboarding = null;
             if (ReferenceEquals(_automaticOnboarding, onboarding)) _automaticOnboarding = null;
+            ShowFirstRunTrainingOffer();
             DispatcherQueue.TryEnqueue(OfferNextRedirectedInvite);
         };
         return onboarding;
     }
 
-    private void OnTrayQuitRequested()
+    internal void OnTrayQuitRequested()
     {
+        // ConfirmQuitAsync brings the window forward only when it asks.
         _host.Dispatcher.TryEnqueue(async () =>
         {
-            BringForward();
-            await ConfirmQuitAsync();
+            try
+            {
+                await ConfirmQuitAsync();
+            }
+            catch (Exception exception)
+            {
+                CrashGuard.Log.Record("tray-quit", exception);
+            }
         });
     }
 
@@ -684,6 +1087,22 @@ public sealed partial class MainWindow : Window
     /// </remarks>
     private async Task ShowOnboardingIfNeededAsync()
     {
+#if DEBUG
+        // Recorded samples: first run would read and write this machine's
+        // own onboarding state, and every call it makes is refused anyway.
+        if (_host.IsSample)
+        {
+            // Screenshots of one step (FirstRunPreview): opened on a daemon
+            // that refuses everything, never this machine's state.
+            if (global::TraceCommons.Interop.FirstRun.FirstRunPreview.StepFrom(Environment.GetEnvironmentVariable(global::TraceCommons.Interop.FirstRun.FirstRunPreview.EnvironmentVariable)) is global::TraceCommons.Interop.FirstRun.FirstRunStep step)
+            {
+                var preview = new FirstRunWindow(_host, OnboardingState.Default(), step);
+                preview.Activate();
+            }
+            return;
+        }
+#endif
+
         var state = OnboardingState.Default();
 
         DaemonResponse status = await _host
@@ -751,10 +1170,7 @@ public sealed partial class MainWindow : Window
         await ViewModel.ResumeAsync();
     }
 
-    private async void OnShowQueue(object sender, RoutedEventArgs e)
-    {
-        if (await StartContributionsAsync()) ViewModel.ShowQueue();
-    }
+    private void OnShowQueue(object sender, RoutedEventArgs e) => OpenTab(MonitorTab.Traces);
 
     /// <summary>
     /// Switches to History, creating the view the first time and keeping it
@@ -772,24 +1188,26 @@ public sealed partial class MainWindow : Window
     /// IPC calls as soon as it loads, and a contributor who never opens
     /// History should not pay for them at launch.
     /// </remarks>
-    private async void OnShowHistory(object sender, RoutedEventArgs e)
+    private void OnShowHistory(object sender, RoutedEventArgs e)
     {
-        if (!await StartContributionsAsync()) return;
-        HistoryPane.Content ??= new HistoryView(_host);
         ViewModel.ShowHistory();
+        _ = Observed.Run(PrepareHistoryAsync(), "history-startup");
+    }
+
+    private async Task PrepareHistoryAsync()
+    {
+        await StartContributionsCoreAsync();
+        if (!_closed && _host.IsRunning && ViewModel.ShowingHistory)
+        {
+            HistoryPane.Content ??= NewHistoryView();
+        }
     }
 
     /// <summary>
     /// The health banner's action, for the two conditions that have one.
     /// </summary>
     /// <remarks>
-    /// Both resolve on the same screen, which is why one handler serves both.
-    /// <c>not-logged-in</c> is answered by the Connect step, and
-    /// <c>near-ai-notice-not-acknowledged</c> by the privacy step, whose
-    /// choice is the only thing in this app that calls
-    /// <c>acknowledge_near_ai_notice</c> -- without that call the daemon
-    /// refuses the filter forever and the contributor experiences unexplained
-    /// paralysis, which is precisely the state this banner is reporting.
+    /// <c>not-logged-in</c> is answered by the Connect step.
     ///
     /// Onboarding is opened directly rather than through
     /// <see cref="ShowOnboardingIfNeededAsync"/>: that method's job is to
@@ -867,48 +1285,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnDeclineArming(object sender, RoutedEventArgs e)
-    {
-        string projectId = ViewModel.ArmingOfferProjectId;
-        if (projectId.Length == 0)
-        {
-            return;
-        }
-
-        ViewModel.SetArmingOffer(null);
-        await _host
-            .CallAsync(
-                DaemonProtocol.Methods.DeclineArming,
-                $$"""{"project_id":{{JsonSerializer.Serialize(projectId)}}}""")
-            .ConfigureAwait(true);
-    }
+    /// <summary>
+    /// "Not now" against the arming offer. The daemon silences the offer for
+    /// thirty days; the card leaves on its yes only (<see cref="ArmingOfferFlow"/>).
+    /// </summary>
+    private async void OnDeclineArming(object sender, RoutedEventArgs e) =>
+        await ViewModel.Arming.DeclineAsync();
 
     /// <summary>
-    /// Arms the offered project.
+    /// Arms the offered project. No confirmation sheet: this card IS the
+    /// confirmation (owner, 2026-11-11). Locked from the press, a check on the
+    /// daemon's yes, and the card leaves after the hold; a refusal keeps it
+    /// with the core's line (<see cref="ArmingOfferFlow"/>).
     /// </summary>
-    /// <remarks>
-    /// No confirmation sheet: this card IS the confirmation. It names the
-    /// project, states the evidence, and asks the question outright, so a
-    /// second dialog saying the same thing would be a step rather than a
-    /// safeguard. Settings, where arming is picked from a list rather than
-    /// offered, does confirm.
-    /// </remarks>
-    private async void OnAcceptArming(object sender, RoutedEventArgs e)
-    {
-        string projectId = ViewModel.ArmingOfferProjectId;
-        if (projectId.Length == 0)
-        {
-            return;
-        }
-
-        ViewModel.SetArmingOffer(null);
-        await _host
-            .CallAsync(
-                DaemonProtocol.Methods.SetProjectMode,
-                $$"""{"project_id":{{JsonSerializer.Serialize(projectId)}},"mode":"auto_upload"}""")
-            .ConfigureAwait(true);
-        await ViewModel.RefreshAsync().ConfigureAwait(true);
-    }
+    private async void OnAcceptArming(object sender, RoutedEventArgs e) =>
+        await ViewModel.Arming.AcceptAsync();
 
     /// <summary>
     /// The button on the legacy invite migration notice.
@@ -1063,7 +1454,7 @@ public sealed partial class MainWindow : Window
         var onboarding = OpenOnboarding(OnboardingState.Default());
         if (!alreadyOpen && target == HealthNavigationTarget.Connect)
         {
-            onboarding.ViewModel.GetStarted();
+            onboarding.GetStarted();
         }
 
         onboarding.Activate();
@@ -1085,31 +1476,108 @@ public sealed partial class MainWindow : Window
     /// profile as soon as it loads, and a contributor who never opens
     /// Settings should not pay for that at launch.
     /// </remarks>
-    private void OnShowInsights(object sender, RoutedEventArgs e) => ShowInsightsPane();
+    private void OnShowInsights(object sender, RoutedEventArgs e) => _ = Observed.Run(ShowInsightsPaneAsync(), "insights-pane");
 
     private async void OnShowMissionDrafts(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.MissionsShown)
             return;
+#if DEBUG
+        // Mission drafts read the local store too; recorded samples never do.
+        if (_host.IsSample)
+            return;
+#endif
         if (MissionDraftsPane.Content is not MissionDraftsView)
             MissionDraftsPane.Content = new MissionDraftsView(WinRT.Interop.WindowNative.GetWindowHandle(this));
         ViewModel.ShowMissionDrafts();
         await ((MissionDraftsView)MissionDraftsPane.Content).ActivateAsync();
     }
 
-    private async void ShowInsightsPane()
+    /// <summary>The flags changed: Insights adds or removes its Skills tab (InsightsView.swift:306-308).</summary>
+    private void OnFeatureFlagsChanged()
+    {
+        if (InsightsPane.Content is InsightsView insights) insights.SetSkillsEnabled(_flags.IsEnabled(FeatureFlagGate.InsightsSkills));
+    }
+
+    private async Task ShowInsightsPaneAsync()
     {
         if (InsightsPane.Content is not InsightsView)
         {
-            var page = new InsightsView(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var page = new InsightsView(WinRT.Interop.WindowNative.GetWindowHandle(this), InsightsModel);
             page.ContributionSetupRequested += async (_, _) =>
             {
                 if (await StartContributionsAsync()) ViewModel.ShowQueue();
             };
+            page.SkillsSettingsRequested += (_, _) => ShowSettingsWindow();
             InsightsPane.Content = page;
+            page.ViewModel.SetClocksRunning(WindowClocks.Running);
+            page.SetSkillsEnabled(_flags.IsEnabled(FeatureFlagGate.InsightsSkills));
         }
         ViewModel.ShowInsights();
+        // Overview's credit tile is Home's (InsightsView.swift:177-182): hand
+        // Insights what Home last read, then read Home's figures again.
+        ShowInsightsCreditTile();
+        _ = Observed.Run(RefreshHomeAsync(), "home-refresh");
         await ((InsightsView)InsightsPane.Content).ActivateAsync();
+    }
+
+    /// <summary>
+    /// Insights' state. A recorded sample never reads this machine's own
+    /// sessions (as on Linux, #2161): its service refuses every request
+    /// (<see cref="SampleInsights"/>) and Benchmarks draws the Mac's sample
+    /// (<c>InsightsSample</c>). Otherwise the local store and the daemon's
+    /// <c>insights_benchmarks</c>.
+    /// </summary>
+    private InsightsViewModel? _insightsModel;
+
+    private InsightsViewModel InsightsModel => _insightsModel ??= CreateInsightsModel();
+
+    private InsightsViewModel CreateInsightsModel()
+    {
+#if DEBUG
+        if (_host.IsSample)
+        {
+            // The Mac's sample week (feed T) on Overview and Breakdown, as its
+            // sample windows draw it (InsightsSampleModels, InsightsSample.swift:208-232).
+            // Skills answers from the sample too, on the sample's own instant
+            // when it has one (the skillsHome extra: Home's stories and bars).
+            return new InsightsViewModel(new SampleInsights(), word => new InsightsBenchmarksModel(InsightsSample.Benchmarks, word),
+                copy =>
+                {
+                    InsightsSkillsModel skills = InsightsSkillsModel.ForDaemon((method, parameters) => _host.CallAsync(method, parameters), copy);
+                    if (SampleDaemon.FromEnvironment()?.PinnedNow is { } pinned)
+                    {
+                        skills.Now = () => pinned;
+                    }
+
+                    return skills;
+                },
+                weekReader: InsightsViewModel.SampleWeekReader,
+                subscriptions: CreateSubscriptionUsageModel());
+        }
+#endif
+        // Feed T through the daemon's insights_week, as the Mac reads it (W20-D1).
+        return new InsightsViewModel(null, word => new InsightsBenchmarksModel((method, parameters) => _host.CallAsync(method, parameters), word),
+            copy => InsightsSkillsModel.ForDaemon((method, parameters) => _host.CallAsync(method, parameters), copy),
+            iso => _host.CallAsync(InsightsCounterWeek.Method,
+                InsightsCounterWeek.Parameters(iso, (int)TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).TotalSeconds)),
+            // The summary card's Hide: the daemon's insights_recap_card_enabled off (InsightsView.swift:88-91).
+            () => new InsightsRecapSwitch((method, parameters) => _host.CallAsync(method, parameters)).SetAsync(false),
+            subscriptions: CreateSubscriptionUsageModel());
+    }
+
+    // Each surface owns its observation so closing the rail cannot stop Overview's polling.
+    private SubscriptionUsageModel CreateSubscriptionUsageModel()
+    {
+#if DEBUG
+        if (_host.IsSample)
+        {
+            return new SubscriptionUsageModel(InsightsViewModel.SampleSubscriptionsReader);
+        }
+#endif
+        return new SubscriptionUsageModel(
+            SubscriptionUsageClient.Reader((method, parameters) => _host.CallAsync(method, parameters)),
+            SubscriptionUsageClient.Writer((method, parameters) => _host.CallAsync(method, parameters)));
     }
 
     private async void OnShowSettings(object sender, RoutedEventArgs e)
@@ -1118,27 +1586,8 @@ public sealed partial class MainWindow : Window
         ShowSettingsPane();
     }
 
-    private void ShowSettingsPane()
-    {
-        if (SettingsPane.Content is null)
-        {
-            var settings = new SettingsView(_host, ViewModel.LegacyOffer);
-            // Settings no longer holds the model-calls switch; it holds a
-            // pointer at the destination that does, and this is what turns
-            // that pointer into navigation.
-            settings.OpenPrivateInferenceRequested += (_, _) => ShowPrivateInferencePane();
-            // Set up again unenrolled this device: the first run starts,
-            // with a fresh NEAR AI sign-in, as on a device never set up.
-            settings.SetUpAgainRequested += async (_, _) =>
-            {
-                OpenOnboarding(OnboardingState.Default()).Activate();
-                await ViewModel.RefreshAsync();
-            };
-            SettingsPane.Content = settings;
-        }
-
-        ViewModel.ShowSettings();
-    }
+    /// <summary>Settings is its own window (spec W2-D2 (a)).</summary>
+    private void ShowSettingsPane() => ShowSettingsWindow();
 
     /// <summary>
     /// Switches to the model-calls destination, creating the page the first
@@ -1153,63 +1602,34 @@ public sealed partial class MainWindow : Window
     ///
     /// Created lazily because it makes an IPC call as soon as it loads.
     /// </remarks>
-    private async void OnShowPrivateInference(object sender, RoutedEventArgs e)
+    private async Task PreparePrivateInferenceTabAsync()
     {
-        if (!await StartContributionsAsync()) return;
-        ShowPrivateInferencePane();
+        await StartContributionsCoreAsync();
+        if (!_closed && _host.IsRunning && ViewModel.ShowingPrivateInference)
+        {
+            ShowPrivateInferencePane();
+        }
+    }
+
+    private PrivateInferenceView EnsurePrivateInferencePage()
+    {
+        if (PrivateInferencePane.Content is PrivateInferenceView existing)
+        {
+            return existing;
+        }
+
+        var page = new PrivateInferenceView(_host, SpendOrganizations);
+        page.OpenSettingsRequested += (_, _) => ShowPrivateAISettings();
+        page.ChooseSpendOrganizationRequested += (_, _) => ShowSpendOrganizationSettings();
+        PrivateInferencePane.Content = page;
+        return page;
     }
 
     private void ShowPrivateInferencePane()
     {
-        PrivateInferencePane.Content ??= new PrivateInferenceView(_host);
+        PrivateInferenceView page = EnsurePrivateInferencePage();
         ViewModel.ShowPrivateInference();
-    }
-
-    // The rail's four destinations on Ctrl-1 through Ctrl-4, in rail order.
-    // In-app only: these fire while this window has focus and take nothing
-    // away from any other application. See the accelerators in the markup.
-
-    private void OnInsightsAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        ShowInsightsPane();
-    }
-
-    private async void OnQueueAccelerator(
-        KeyboardAccelerator sender,
-        KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        if (!await StartContributionsAsync()) return;
-        ViewModel.ShowQueue();
-    }
-
-    private async void OnHistoryAccelerator(
-        KeyboardAccelerator sender,
-        KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        if (!await StartContributionsAsync()) return;
-        HistoryPane.Content ??= new HistoryView(_host);
-        ViewModel.ShowHistory();
-    }
-
-    private async void OnPrivateInferenceAccelerator(
-        KeyboardAccelerator sender,
-        KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        if (!await StartContributionsAsync()) return;
-        ShowPrivateInferencePane();
-    }
-
-    private async void OnSettingsAccelerator(
-        KeyboardAccelerator sender,
-        KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        if (!await StartContributionsAsync()) return;
-        ShowSettingsPane();
+        page.ActivateMacSections();
     }
 
     /// <summary>
@@ -1371,6 +1791,7 @@ public sealed partial class MainWindow : Window
         }
 
         var sheet = new PreviewWindow(_host, entry, ViewModel.LiveEntry);
+        sheet.PlaceNear(AppWindow);
         sheet.Decided += OnSheetDecided;
 
         // The sheet's gate reads the LIVE entry, but the properties it feeds
@@ -1419,84 +1840,18 @@ public sealed partial class MainWindow : Window
     /// it calls into; this handler only routes the click to the entry it
     /// came from, the same pattern <see cref="OnNotThisOne"/> follows.
     /// </remarks>
-    private async void OnSubmitEntry(object sender, RoutedEventArgs e)
+    /// <summary>An inspector trace card's Submit: the tree's, asked again at the press.</summary>
+    private void OnSubmitEntry(object sender, RoutedEventArgs e)
     {
         if (EntryOf(sender) is QueueEntryViewModel entry)
         {
-            await ViewModel.SubmitEntryAsync(entry);
+            ((ITracesTreeHost)this).SubmitTrace(entry);
         }
     }
 
-    /// <summary>
-    /// "Submit all" from a project's group header: one <c>approve</c> call
-    /// for every pending entry in that project, not a loop over its rows.
-    /// </summary>
-    /// <remarks>
-    /// Sends <see cref="QueueGroupViewModel.ProjectId"/>, the id
-    /// <c>entry_value</c> publishes, never <see cref="QueueGroupViewModel.ProjectLabel"/>,
-    /// which is display text only. Shown only on a multi-entry group (see
-    /// <see cref="QueueGroupViewModel.ShowSubmitAll"/>), so this handler does
-    /// not need to guard against being reachable from a single-entry one.
-    /// <see cref="MainViewModel.SubmitProjectAsync"/> does everything else:
-    /// building the request, decoding the response, arming Undo.
-    /// </remarks>
-    private async void OnSubmitAll(object sender, RoutedEventArgs e)
+    /// <summary>Ignore, asked first, from a Traces tree folder's menu.</summary>
+    private async Task ConfirmIgnoreAsync(QueueGroupViewModel group)
     {
-        if (GroupOf(sender) is QueueGroupViewModel group)
-        {
-            await ViewModel.SubmitProjectAsync(group.ProjectId);
-        }
-    }
-
-    /// <summary>
-    /// "Submit all as..." from a project's group header: the same
-    /// <c>approve</c> call "Submit all" makes, carrying the verdict the
-    /// contributor picked from the menu.
-    /// </summary>
-    /// <remarks>
-    /// One handler per verdict rather than one reading a Tag, for the same
-    /// reason the preview sheet has three: which of the three was chosen is
-    /// the whole content of the event, and every entry this call covers is
-    /// recorded with it. The plain "Submit all" beside this is untouched and
-    /// still sends no <c>outcome</c> -- an unanswered bulk submit stays one
-    /// click.
-    /// </remarks>
-    private async void OnSubmitAllWorked(object sender, RoutedEventArgs e) =>
-        await SubmitAllAsAsync(sender, Verdict.Worked);
-
-    private async void OnSubmitAllPartly(object sender, RoutedEventArgs e) =>
-        await SubmitAllAsAsync(sender, Verdict.Partly);
-
-    private async void OnSubmitAllFailed(object sender, RoutedEventArgs e) =>
-        await SubmitAllAsAsync(sender, Verdict.Failed);
-
-    private async Task SubmitAllAsAsync(object sender, string outcome)
-    {
-        if (GroupOf(sender) is QueueGroupViewModel group)
-        {
-            await ViewModel.SubmitProjectAsync(group.ProjectId, outcome);
-        }
-    }
-
-    /// <summary>
-    /// "Ignore project" from a project's group header: confirms, then hands
-    /// off to <see cref="MainViewModel.IgnoreProjectAsync"/>.
-    /// </summary>
-    /// <remarks>
-    /// The confirmation is built here, from <see cref="ProjectIgnoreCopy"/>,
-    /// the same word-for-word text macOS and GTK show -- and shown through
-    /// <see cref="DialogGuard"/> rather than a raw ShowAsync, because this is
-    /// now a third caller into the one <see cref="XamlRoot"/> this window
-    /// owns, alongside <see cref="Controls.WithdrawDialog"/> and
-    /// <see cref="Controls.GoPublicDialog"/>.
-    /// </remarks>
-    private async void OnIgnoreProject(object sender, RoutedEventArgs e)
-    {
-        if (GroupOf(sender) is not QueueGroupViewModel group)
-        {
-            return;
-        }
-
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
@@ -1552,35 +1907,6 @@ public sealed partial class MainWindow : Window
             ? element.Tag as QueueEntryViewModel ?? element.DataContext as QueueEntryViewModel
             : null;
 
-    /// <summary>
-    /// Which project's group header a "Submit all" click came from. Same
-    /// Tag-first, DataContext-second pattern as <see cref="EntryOf"/>, for
-    /// the same reason: which project a click means must never be ambiguous.
-    /// </summary>
-    private static QueueGroupViewModel? GroupOf(object sender) =>
-        sender is FrameworkElement element
-            ? element.Tag as QueueGroupViewModel ?? element.DataContext as QueueGroupViewModel
-            : null;
-
-    /// <summary>
-    /// A folder row: shows that project's sessions.
-    /// </summary>
-    /// <remarks>
-    /// The location itself lives on the view model and is re-resolved through
-    /// <see cref="QueueNavigation.Resolve"/> on every queue snapshot, so a
-    /// folder that empties underneath the contributor returns them to the
-    /// list rather than leaving them on an empty pane. This handler only
-    /// routes the click to the folder it came from, the same Tag-first
-    /// pattern every other queue handler follows.
-    /// </remarks>
-    private void OnOpenFolder(object sender, RoutedEventArgs e)
-    {
-        if (GroupOf(sender) is QueueGroupViewModel group)
-        {
-            ViewModel.OpenFolder(group.ProjectId);
-        }
-    }
-
     /// <summary>Back to the folder list.</summary>
     private void OnCloseFolder(object sender, RoutedEventArgs e) => ViewModel.CloseFolder();
 
@@ -1590,33 +1916,13 @@ public sealed partial class MainWindow : Window
     /// </summary>
     /// <remarks>
     /// Declared in the markup rather than found by walking a template, which
-    /// is what <see cref="OnQueueListViewLoaded"/> has to do for a ListView:
+    /// is what the folder list's ListView once needed a template walk for:
     /// this ScrollViewer is an element of the page, so it can say who handles
     /// its own event. It matters because the session rows live here now, so
     /// this is the scroller whose settling changes what is on screen.
     /// </remarks>
     private void OnQueueDetailScrolled(object sender, ScrollViewerViewChangedEventArgs e) =>
         OnQueueScrollViewChanged(sender, e);
-
-    /// <summary>
-    /// Finds the ScrollViewer once <see cref="QueueListView"/>'s template is
-    /// realized, so its <c>ViewChanged</c> can be watched for a scroll
-    /// settling. Runs at most once: a second Loaded (a theme change, a
-    /// re-parent) would otherwise double-subscribe the handler.
-    /// </summary>
-    private void OnQueueListViewLoaded(object sender, RoutedEventArgs e)
-    {
-        if (_queueScrollViewer is not null)
-        {
-            return;
-        }
-
-        _queueScrollViewer = FindDescendant<ScrollViewer>(QueueListView);
-        if (_queueScrollViewer is not null)
-        {
-            _queueScrollViewer.ViewChanged += OnQueueScrollViewChanged;
-        }
-    }
 
     /// <summary>
     /// One signal a settle may have happened. <c>IsIntermediate</c> is true
@@ -1766,6 +2072,18 @@ public sealed partial class MainWindow : Window
     private async void OnClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        _rootLatch.MarkClosed();
+        _clockGate.SetClosed();
+        StopMoveTicks();
+        _settingsWindow?.Close();
+        StopCredit();
+        CloseToolWindows();
+        CloseChatWindow();
+        _aboutWindow?.Close();
+        // First run and the roots window are this window's: leaving them open
+        // would leave them running against a daemon host that is disposed below.
+        _onboarding?.Close();
+        _sessionRoots?.Close();
         (InsightsPane.Content as InsightsView)?.Dispose();
         (MissionDraftsPane.Content as MissionDraftsView)?.Dispose();
         _activationReady = false;
@@ -1776,6 +2094,8 @@ public sealed partial class MainWindow : Window
         // that is no longer running.
         _tray.Dispose();
 
+        // No compute worker outlives the app (#2219 review, defect 3).
+        await Controls.SettingsView.ShutdownComputeAsync();
         await _host.DisposeAsync();
     }
 }

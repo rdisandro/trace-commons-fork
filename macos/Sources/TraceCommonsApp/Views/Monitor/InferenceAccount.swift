@@ -63,6 +63,8 @@ struct InferenceBalanceSection: View {
 struct PrivateAISettingsPanels: View {
     let store: InferenceStore
     @EnvironmentObject private var model: AppModel
+    /// Claude Desktop's status for its row, read by the tools card's stack.
+    @State private var claudeDesktop: ClaudeDesktopSetupModel?
 
     var body: some View {
         if let copy = model.privateInferenceCopy {
@@ -70,6 +72,10 @@ struct PrivateAISettingsPanels: View {
                 // The standard tool settings below are global; managed
                 // launches never edit them.
                 ManagedGlobalSettingsHeader()
+                    // The flag-gated rows below (Claude Desktop) read the
+                    // app's flag snapshot; re-read it whenever the panel
+                    // opens rather than trusting the startup read.
+                    .onAppear { model.refreshFeatureFlags() }
                 GlassCard {
                     VStack(alignment: .leading, spacing: GlassTokens.Space.s6) {
                         PrivateAIPanelHeader(
@@ -78,7 +84,12 @@ struct PrivateAISettingsPanels: View {
                             onRefresh: { refreshTools() })
                         .helpIfAny(copy.harnessesPrecedenceTooltip)
                         HarnessListSection(copy: copy, titled: false)
+                        ClaudeDesktopSettingsRow(setup: claudeDesktop, closeLabel: MonitorWords.close)
+                        RedTeamSettingsRow()
                     }
+                    // On the stack, which always draws: the row is empty
+                    // until this read lands.
+                    .claudeDesktopPolling($claudeDesktop, every: .seconds(5), readsModelNames: true)
                 }
                 PrivateAISwitchCard(
                     copy: copy,

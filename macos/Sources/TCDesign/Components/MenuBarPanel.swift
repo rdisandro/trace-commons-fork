@@ -304,6 +304,12 @@ public struct GlassDayGraph: View {
 /// decisions owed, 99+ past 99, sits against the bars' bottom-right
 /// corner, clear of the newest step; hidden at zero or unknown.
 ///
+/// The bars are left out until the caller has traces on at least 3 of the
+/// last 7 days (the app's `MenuPanelData.showsGraph`), and while no step
+/// has a bar to draw (`drawsGraph`): until then the item is the mark and
+/// the badge's slot alone. The badge is the mark's own ink with its figure cut
+/// out of it, never red (owner, 2026-11-12).
+///
 /// The mark and the bars take the menu bar's appearance from
 /// `colorScheme`: the logo kit's white mark on a dark bar, its black mark on
 /// a light one. Each colour is chosen per scheme here rather than resolved
@@ -330,12 +336,12 @@ public struct GlassMenuBarStrip: View {
     }
 
     /// The re-engagement mark the core lit. It never replaces or hides a
-    /// higher state: the news ring sits in the badge's slot only while that
+    /// higher state: the news dot sits in the badge's slot only while that
     /// slot is empty on a live strip, and the halo only rings a badge that
     /// is drawn.
     public enum Mark: Equatable, Sendable {
         case none
-        /// Something new to look at: a small hollow ring.
+        /// Something new to look at: a small solid dot.
         case news
         /// Some decisions owed are idle sessions: a halo around the badge.
         case ready
@@ -356,6 +362,8 @@ public struct GlassMenuBarStrip: View {
     private let condition: Condition
     private let badge: Int?
     private let mark: Mark
+    private let graph: Bool
+    private let creditBurst: Double?
     @Environment(\.colorScheme) private var colorScheme
 
     /// `traces` is shared (up) over kept (down) per step, oldest first.
@@ -363,19 +371,26 @@ public struct GlassMenuBarStrip: View {
     /// nil while unknown, which draws no Private AI segments rather than
     /// empty ones. A zero draws no segment either, as a trace zero does, so
     /// known steps with no calls and unknown ones draw the same; the
-    /// popover has the counts.
+    /// popover has the counts. `graph` false draws no bars and no centre
+    /// line: the mark, then the badge's slot. `graph` true draws them only
+    /// while some step has a bar (`drawsGraph`).
+    /// `creditBurst`, when non-nil, is elapsed seconds into a credit-arrival
+    /// gold gleam and mini coin burst drawn within the strip's own bounds so
+    /// the menu-bar item's width never jitters.
     public init(
         traces: [GlassDayColumn], privateAI: [GlassDayColumn]?, condition: Condition, badge: Int?,
-        mark: Mark = .none
+        mark: Mark = .none, graph: Bool = true, creditBurst: Double? = nil
     ) {
         self.traces = traces
         self.privateAI = privateAI
         self.condition = condition
         self.badge = badge
         self.mark = mark
+        self.graph = graph
+        self.creditBurst = creditBurst
     }
 
-    /// The mark drawn: the ring only with no badge on a live strip (no
+    /// The mark drawn: the news dot only with no badge on a live strip (no
     /// attention mark, not paused, not unavailable), the halo only around
     /// a badge that is drawn.
     nonisolated public static func shownMark(_ mark: Mark, badge: Int?, condition: Condition) -> Mark {
@@ -413,6 +428,14 @@ public struct GlassMenuBarStrip: View {
     static func offset(_ count: Int, max: Int) -> CGFloat {
         guard count > 0, max > 0 else { return 0 }
         return Swift.max(least, (reach * CGFloat(count) / CGFloat(max)).rounded())
+    }
+
+    /// Whether the graph is drawn: asked for, and with at least one bar to
+    /// draw. A graph with no bars is only its centre line, which says
+    /// nothing (owner, 2026-12-01), so a quiet span, a load and unreadable
+    /// data draw the mark alone.
+    static func drawsGraph(_ graph: Bool, steps: [Step]) -> Bool {
+        graph && steps.contains { $0 != Step() }
     }
 
     /// The Private AI steps drawn: none while unknown or unavailable.
@@ -463,6 +486,10 @@ public struct GlassMenuBarStrip: View {
     static let haloInset: CGFloat = 2.5
     static let haloLine: CGFloat = 2
 
+    /// The news dot's side, and its gap from what it follows.
+    static let newsDot: CGFloat = 6
+    static let newsDotGap: CGFloat = 1
+
     /// The item's height, the mark's side and the gap after it.
     static let height: CGFloat = 22
     static let markSize: CGFloat = 14
@@ -490,6 +517,93 @@ public struct GlassMenuBarStrip: View {
         return CGFloat(count) * 2 * barWidth + CGFloat(count - 1) * stepGap
     }
 
+    /// The drawn width before the badge's slot: the mark, and past it the
+    /// graph for `count` steps when the graph is drawn.
+    static func width(steps count: Int, graph: Bool) -> CGFloat {
+        graph ? markSize + markGap + graphWidth(steps: count) : markSize
+    }
+
+    /// The gap between the mark and the badge's slot while no graph is
+    /// drawn: the badge clears the mark rather than touching it, as it
+    /// touches the bars.
+    static let markOnlyGap: CGFloat = 2
+
+    // MARK: - Credit arrival burst
+
+    static let stripCoinCount = 10
+    static let stripDrag: Double = 3.8
+    static let stripGravity: Double = 10
+    static let markHopDuration: Double = 0.35
+    static let markHopPeak: CGFloat = 2.0
+
+    /// Mini coins fanning from the brand mark across the strip, staying inside
+    /// the 22pt menu-bar height so the item's width never changes.
+    static let stripCoins: [GlassCoinBurst.Coin] = (0..<stripCoinCount).map { index in
+        // Fan mostly rightward across the strip (-0.42*pi .. +0.42*pi) with a
+        // couple of steeper arcs so the burst reads around the mark too.
+        let slot = (Double(index) / Double(max(1, stripCoinCount - 1))) - 0.5
+        let angle = slot * 0.88 * .pi + (GlassCoinBurst.noise(index, 21) - 0.5) * 0.14
+        return GlassCoinBurst.Coin(
+            angle: angle,
+            speed: 44 + GlassCoinBurst.noise(index, 22) * 58,
+            diameter: 2.4 + CGFloat(GlassCoinBurst.noise(index, 23)) * 1.2,
+            spin: 1.8 + GlassCoinBurst.noise(index, 24) * 2.0,
+            phase: GlassCoinBurst.noise(index, 25),
+            tilt: (GlassCoinBurst.noise(index, 26) - 0.5) * 1.0,
+            delay: GlassCoinBurst.noise(index, 27) * 0.08
+        )
+    }
+
+    /// How strongly the brand mark gleams gold `t` seconds into a credit burst.
+    static func creditGleam(at t: Double) -> Double {
+        guard t >= 0, t < GlassCoinBurst.duration else { return 0 }
+        let rise = 0.15
+        let holdUntil = 0.7
+        if t < rise { return t / rise }
+        if t < holdUntil { return 1 }
+        return max(0, 1 - (t - holdUntil) / (GlassCoinBurst.duration - holdUntil))
+    }
+
+    /// Subtle upward hop on the brand mark as the burst begins; 0 at `stillAt`
+    /// so Reduce Motion stays still.
+    static func markHop(at t: Double) -> CGFloat {
+        guard t > 0, t < markHopDuration else { return 0 }
+        return -markHopPeak * CGFloat(sin(.pi * t / markHopDuration))
+    }
+
+    /// Where a strip coin sits `t` seconds into the burst, relative to the
+    /// brand mark's centre. The GTK tray ports this line for line
+    /// (`tray_icon::credit::offset`, whose test reads it here).
+    static func stripCoinOffset(_ coin: GlassCoinBurst.Coin, at t: Double) -> CGVector {
+        let flown = max(0, t - coin.delay)
+        let reach = coin.speed * (1 - exp(-stripDrag * flown)) / stripDrag
+        let fall = 0.5 * stripGravity * flown * flown
+        return CGVector(dx: cos(coin.angle) * reach, dy: sin(coin.angle) * reach * 0.45 + fall)
+    }
+
+    /// The same, with its reach to the right, the side the canvas's edge
+    /// cuts off, shortened by `sideways`, and only that.
+    static func stripCoinOffset(_ coin: GlassCoinBurst.Coin, at t: Double, sideways: Double) -> CGVector {
+        let free = stripCoinOffset(coin, at: t)
+        return CGVector(dx: free.dx > 0 ? free.dx * sideways : free.dx, dy: free.dy)
+    }
+
+    /// The farthest a strip coin flies side to side, and the widest one.
+    static let stripFarthest = (stripCoins.map(\.speed).max() ?? 0) / stripDrag
+    static let stripWidest = stripCoins.map(\.diameter).max() ?? 0
+
+    /// How much of its reach a strip coin flies to the right in a canvas
+    /// `width` wide: all of it when the graph leaves room, a small part when
+    /// only the mark is drawn, so that no coin passes the edge. The burst
+    /// shrinks to the canvas, as the Balance tile's does
+    /// (`GlassCoinBurst.sideways(room:)`), rather than losing the coins that
+    /// pass it: with the 14pt mark-only canvas, culling hid most of them.
+    static func stripSideways(width: CGFloat) -> Double {
+        // The canvas draws a coin only 1pt inside its edge.
+        let room = width - 1 - markSize / 2
+        return max(0, min(1, Double(room - stripWidest) / stripFarthest))
+    }
+
     /// A token in the bar's scheme, never left for the system to resolve.
     private func ink(_ rgba: GlassRGBA) -> GlassRGBA {
         colorScheme == .dark ? rgba.dark : rgba.light
@@ -497,6 +611,7 @@ public struct GlassMenuBarStrip: View {
 
     public var body: some View {
         let steps = Self.steps(traces: traces, privateAI: privateAI, condition: condition)
+        let graph = Self.drawsGraph(self.graph, steps: steps)
         let grey = Self.grey(condition)
         let markInk = ink(GlassTokens.Color.menuItemMark)
         let paused = markInk.opacity(0.45)
@@ -504,32 +619,99 @@ public struct GlassMenuBarStrip: View {
         let kept = grey ? paused : ink(GlassTokens.Color.menuStripKept)
         let verified = ink(GlassTokens.Color.menuStripVerified)
         let calls = ink(GlassTokens.Color.menuStripCalls)
-        let width = Self.markSize + Self.markGap + Self.graphWidth(steps: steps.count)
+        let width = Self.width(steps: steps.count, graph: graph)
         let halo = Self.shownMark(mark, badge: badge, condition: condition) == .ready
-        HStack(alignment: .bottom, spacing: halo ? Self.haloReach : -Self.badgeOverlap) {
+        // The badge touches the bars; with no bars it clears the mark. A
+        // halo moves it out by its own reach either way.
+        let gap = graph ? (halo ? Self.haloReach : -Self.badgeOverlap) : Self.markOnlyGap + (halo ? Self.haloReach : 0)
+        HStack(alignment: .bottom, spacing: gap) {
             Canvas { context, size in
-                if let logo = GlassBrandMark.path(
-                    at: CGPoint(x: 0, y: (size.height - Self.markSize) / 2), size: Self.markSize)
-                {
+                let burstTime = creditBurst.flatMap { ($0 >= 0 && $0 < GlassCoinBurst.duration) ? $0 : nil }
+                let markOrigin = CGPoint(
+                    x: 0,
+                    y: (size.height - Self.markSize) / 2 + (burstTime.map(Self.markHop(at:)) ?? 0)
+                )
+                let markCentre = CGPoint(x: Self.markSize / 2, y: size.height / 2)
+                if let t = burstTime, t < GlassCoinBurst.flashDuration {
+                    let left = 1 - t / GlassCoinBurst.flashDuration
+                    let radius = (Self.height / 2) * CGFloat(0.45 + 0.55 * (t / GlassCoinBurst.flashDuration))
+                    context.fill(
+                        Path(ellipseIn: CGRect(
+                            x: markCentre.x - radius, y: markCentre.y - radius,
+                            width: radius * 2, height: radius * 2
+                        )),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                GlassCoinBurst.goldLight.color.opacity(0.85 * left),
+                                GlassCoinBurst.gold.color.opacity(0.35 * left),
+                                GlassCoinBurst.gold.color.opacity(0),
+                            ]),
+                            center: markCentre, startRadius: 0, endRadius: radius
+                        )
+                    )
+                }
+                if let logo = GlassBrandMark.path(at: markOrigin, size: Self.markSize) {
                     context.fill(logo, with: .color(markInk.color))
+                    if let t = burstTime {
+                        let gleam = Self.creditGleam(at: t)
+                        if gleam > 0 {
+                            context.fill(logo, with: .color(GlassCoinBurst.gold.color.opacity(gleam)))
+                        }
+                        if t < 0.3 {
+                            let flash = (1 - t / 0.3) * 0.55
+                            context.fill(logo, with: .color(GlassCoinBurst.goldLight.color.opacity(flash)))
+                        }
+                    }
                 }
-                let left = Self.markSize + Self.markGap
-                let above = Self.graphTop + Self.reach
-                let below = above + Self.centreLine
-                context.fill(
-                    Path(CGRect(x: left, y: above, width: Self.graphWidth(steps: steps.count), height: Self.centreLine)),
-                    with: .color(markInk.opacity(0.3).color))
-                func segment(_ x: CGFloat, from edge: CGFloat, by length: CGFloat, up: Bool, _ colour: GlassRGBA) {
-                    guard length > 0 else { return }
-                    let rect = CGRect(x: x, y: up ? edge - length : edge, width: Self.barWidth, height: length)
-                    context.fill(Path(rect), with: .color(colour.color))
+                if graph {
+                    let left = Self.markSize + Self.markGap
+                    let above = Self.graphTop + Self.reach
+                    let below = above + Self.centreLine
+                    context.fill(
+                        Path(CGRect(x: left, y: above, width: Self.graphWidth(steps: steps.count), height: Self.centreLine)),
+                        with: .color(markInk.opacity(0.3).color))
+                    func segment(_ x: CGFloat, from edge: CGFloat, by length: CGFloat, up: Bool, _ colour: GlassRGBA) {
+                        guard length > 0 else { return }
+                        let rect = CGRect(x: x, y: up ? edge - length : edge, width: Self.barWidth, height: length)
+                        context.fill(Path(rect), with: .color(colour.color))
+                    }
+                    for (index, step) in steps.enumerated() {
+                        let x = left + CGFloat(index) * (2 * Self.barWidth + Self.stepGap)
+                        segment(x, from: above, by: step.verified, up: true, verified)
+                        segment(x, from: below, by: step.calls, up: false, calls)
+                        segment(x + Self.barWidth, from: above, by: step.shared, up: true, shared)
+                        segment(x + Self.barWidth, from: below, by: step.kept, up: false, kept)
+                    }
                 }
-                for (index, step) in steps.enumerated() {
-                    let x = left + CGFloat(index) * (2 * Self.barWidth + Self.stepGap)
-                    segment(x, from: above, by: step.verified, up: true, verified)
-                    segment(x, from: below, by: step.calls, up: false, calls)
-                    segment(x + Self.barWidth, from: above, by: step.shared, up: true, shared)
-                    segment(x + Self.barWidth, from: below, by: step.kept, up: false, kept)
+                if let t = burstTime {
+                    var burstContext = context
+                    burstContext.opacity = GlassCoinBurst.opacity(at: t)
+                    let sideways = Self.stripSideways(width: size.width)
+                    for coin in Self.stripCoins {
+                        let flown = t - coin.delay
+                        guard flown > 0 else { continue }
+                        let delta = Self.stripCoinOffset(coin, at: t, sideways: sideways)
+                        let point = CGPoint(x: markCentre.x + delta.dx, y: markCentre.y + delta.dy)
+                        // Side to side the reach already fits the canvas;
+                        // this drops only a coin that has fallen or risen
+                        // past the bar's height.
+                        guard point.x >= 1, point.x <= size.width - 1,
+                              point.y >= 1, point.y <= size.height - 1
+                        else { continue }
+                        if flown < 0.45 {
+                            let back = Self.stripCoinOffset(coin, at: max(0, t - 0.04), sideways: sideways)
+                            let dot = coin.diameter * 0.38
+                            burstContext.fill(
+                                Path(ellipseIn: CGRect(
+                                    x: markCentre.x + back.dx - dot / 2,
+                                    y: markCentre.y + back.dy - dot / 2,
+                                    width: dot, height: dot
+                                )),
+                                with: .color(GlassCoinBurst.spark.color.opacity(0.75 * (1 - flown / 0.45)))
+                            )
+                        }
+                        GlassCoinBurst.drawCoin(coin, at: point, turn: coin.phase + coin.spin * flown, in: &burstContext)
+                    }
                 }
             }
             .frame(width: width, height: Self.height)
@@ -538,18 +720,22 @@ public struct GlassMenuBarStrip: View {
     }
 
     /// What sits in the badge's slot past the bars: the count, the attention
-    /// mark, the news ring, or nothing.
+    /// mark, the news dot, or nothing.
     @ViewBuilder
     private var slot: some View {
         let shownMark = Self.shownMark(mark, badge: badge, condition: condition)
         if let badge = Self.shownBadge(badge, condition: condition) {
-            // Smaller, with no edge (owner, 2026-10-11).
+            // Smaller, with no edge (owner, 2026-10-11). The mark's ink, not
+            // red (owner, 2026-11-12), with the figure cut out of it so the
+            // menu bar shows through, as a template item's badge does.
             Text(Self.badgeText(badge))
                 .glassGlyph(Self.badgeGlyph, weight: .bold)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color.black)
+                .blendMode(.destinationOut)
                 .padding(.horizontal, Self.badgeInset)
                 .frame(minWidth: Self.badgeSize, minHeight: Self.badgeSize)
-                .background(Capsule().fill(GlassTokens.Color.menuModeNever.color))
+                .background(Capsule().fill(ink(GlassTokens.Color.menuItemMark).color))
+                .compositingGroup()
                 // The halo: the accent line colour, outside the badge's
                 // own edge, as `GlassStatusDot`'s ring sits outside it.
                 .overlay {
@@ -568,12 +754,16 @@ public struct GlassMenuBarStrip: View {
                 .background(Capsule().fill(GlassTokens.Color.menuModeNever.color))
                 .padding(.bottom, Self.badgeLift)
         } else if shownMark == .news {
-            // The news ring, hollow, in the badge's slot.
+            // The news dot: small, solid and level with the mark's top, as
+            // an unread dot is. The hollow ring it replaced sat where the
+            // count sits, at the count's size, and read as a badge that had
+            // lost its figure (owner, 2026-12-01).
             Circle()
-                .stroke(ink(GlassTokens.Color.purpleText).color, lineWidth: 1.5)
-                .frame(width: 9, height: 9)
-                .frame(width: 16, height: 16)
-                .padding(.bottom, Self.badgeLift)
+                .fill(ink(GlassTokens.Color.purpleText).color)
+                .frame(width: Self.newsDot, height: Self.newsDot)
+                .padding(.leading, Self.newsDotGap)
+                .padding(.top, (Self.height - Self.markSize) / 2)
+                .frame(height: Self.height, alignment: .top)
         }
     }
 }

@@ -3,6 +3,7 @@
 //! included alongside `cdylib`/`staticlib`). Every helper here frees every
 //! string it receives, so a leak-detector run over this file is a genuine
 //! check of the ownership rule stated in `include/trace_commons.h`.
+#![allow(unsafe_code)]
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
@@ -43,11 +44,12 @@ use trace_commons_contributor_ffi::{
     tc_routing_discovery_line, tc_routing_last_checked, tc_routing_state_line,
     tc_routing_state_tone, tc_routing_token_line, tc_routing_tool_tone, tc_routing_tool_word,
     tc_routing_unreachable_line, tc_scrub_detector_names, tc_search_original,
-    tc_session_detail_error_line, tc_session_notification_copy, tc_skill_draft_validate,
-    tc_skill_learning_copy, tc_skill_learning_error_line, tc_source_check_line, tc_string_free,
-    tc_subscribe, tc_unsubscribe, tc_witness_clear, tc_witness_configure, tc_witness_copy,
-    tc_witness_last_result_json, tc_witness_last_result_line, tc_witness_last_result_tone,
-    tc_witness_state_line, tc_witness_state_tone, tc_witness_status_json, tc_witness_trust_state,
+    tc_session_detail_error_line, tc_session_notification_copy, tc_shell_failure_copy,
+    tc_skill_draft_validate, tc_skill_learning_copy, tc_skill_learning_error_line,
+    tc_source_check_line, tc_string_free, tc_subscribe, tc_unsubscribe, tc_witness_clear,
+    tc_witness_configure, tc_witness_copy, tc_witness_last_result_json,
+    tc_witness_last_result_line, tc_witness_last_result_tone, tc_witness_state_line,
+    tc_witness_state_tone, tc_witness_status_json, tc_witness_trust_state,
 };
 use trace_commons_contributor_ffi::{tc_count_figure, tc_credit_figure};
 use trace_commons_contributor_ffi::{
@@ -1460,7 +1462,6 @@ fn inference_consent_round_trips_without_changing_proxy_or_other_permissions() {
             trace_commons_contributor::daemon::settings::DaemonSettings::load(&store).unwrap();
         assert_eq!(saved.ironwire_attested_bodies, enabled);
         assert!(saved.ironwire.is_none());
-        assert!(saved.near_ai.is_none());
     }
     stop(handle);
 }
@@ -1833,7 +1834,7 @@ fn discovery_answers_without_a_handle_and_describes_every_source() {
 
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
     let items = parsed.as_array().expect("an array");
-    assert_eq!(items.len(), 5, "one candidate per known agent: {json}");
+    assert_eq!(items.len(), 6, "one candidate per known agent: {json}");
 
     let sources: Vec<&str> = items
         .iter()
@@ -1846,7 +1847,14 @@ fn discovery_answers_without_a_handle_and_describes_every_source() {
     // to that gate would stop the daemon on every installed client.
     assert_eq!(
         sources,
-        vec!["claude-code", "codex", "gemini-cli", "cline", "opencode"]
+        vec![
+            "claude-code",
+            "codex",
+            "gemini-cli",
+            "cline",
+            "opencode",
+            "antigravity"
+        ]
     );
 
     for item in items {
@@ -1865,6 +1873,7 @@ fn discovery_answers_without_a_handle_and_describes_every_source() {
     assert_eq!(answers_at("claude-code"), serde_json::json!("Anthropic"));
     assert_eq!(answers_at("codex"), serde_json::json!("OpenAI"));
     assert_eq!(answers_at("gemini-cli"), serde_json::json!("Google"));
+    assert_eq!(answers_at("antigravity"), serde_json::json!("Google"));
     assert_eq!(
         answers_at("cline"),
         serde_json::Value::Null,
@@ -1874,7 +1883,8 @@ fn discovery_answers_without_a_handle_and_describes_every_source() {
 
 /// The Antigravity design decision: `~/.gemini/tmp` is Gemini CLI's own
 /// store, so it is reported under Gemini CLI's real name here, never
-/// relabelled `"antigravity"`. See issue #1118 decision #2.
+/// relabelled `"antigravity"`, while `"antigravity"` points at its own
+/// `brain` directory. See issue #1118 decision #2.
 #[test]
 fn the_gemini_store_is_never_relabelled_antigravity() {
     let out = tc_discover_sources();
@@ -1885,14 +1895,23 @@ fn the_gemini_store_is_never_relabelled_antigravity() {
     unsafe { tc_string_free(out) };
 
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-    let sources: Vec<&str> = parsed
-        .as_array()
-        .expect("an array")
+    let rows = parsed.as_array().expect("an array");
+    let gemini = rows
         .iter()
-        .map(|i| i["source"].as_str().unwrap())
-        .collect();
-    assert!(sources.contains(&"gemini-cli"));
-    assert!(!sources.contains(&"antigravity"));
+        .find(|i| i["source"].as_str() == Some("gemini-cli"))
+        .expect("gemini-cli row present");
+    assert!(
+        gemini["path"].as_str().unwrap().ends_with("tmp"),
+        "gemini-cli must keep ~/.gemini/tmp: {gemini}"
+    );
+    let antigravity = rows
+        .iter()
+        .find(|i| i["source"].as_str() == Some("antigravity"))
+        .expect("antigravity row present");
+    assert!(
+        antigravity["path"].as_str().unwrap().ends_with("brain"),
+        "antigravity must point at its own brain store, never ~/.gemini/tmp: {antigravity}"
+    );
 }
 
 /// An OpenCode export folder the contributor has already named is described
@@ -2552,7 +2571,6 @@ fn write_enrolled_config(
         user_subject: "subject".into(),
         device_key_id: "device".into(),
         consent_scopes: vec![],
-        pii_filter: None,
         allowed_hosts: None,
         display_handle: None,
         public_bio: None,
@@ -5686,19 +5704,13 @@ fn a_named_automatic_disclosure_crosses_the_abi() {
 }
 
 #[test]
-fn the_inference_connection_and_privacy_scan_copy_cross_the_abi() {
+fn the_inference_connection_copy_crosses_the_abi() {
     use trace_commons_contributor::consent_copy::inference_connection_copy;
-    use trace_commons_contributor::privacy_scan_copy::{DISCLOSURE, privacy_scan_copy};
-    use trace_commons_contributor_ffi::{
-        tc_inference_connection_copy_json, tc_privacy_scan_copy_json,
-    };
+    use trace_commons_contributor_ffi::tc_inference_connection_copy_json;
     assert_eq!(
         json_owned(tc_inference_connection_copy_json()),
         serde_json::to_value(inference_connection_copy()).unwrap()
     );
-    let scan = json_owned(tc_privacy_scan_copy_json());
-    assert_eq!(scan, serde_json::to_value(privacy_scan_copy()).unwrap());
-    assert_eq!(scan["disclosure"], DISCLOSURE);
 }
 
 #[test]
@@ -5723,6 +5735,16 @@ fn the_referral_copy_crosses_the_abi() {
             .unwrap()
             .contains("{code}")
     );
+    assert!(copy.as_object().unwrap().values().all(|v| v.is_string()));
+}
+
+#[test]
+fn the_settings_general_copy_crosses_the_abi() {
+    use trace_commons_contributor::settings_general_copy::settings_general_copy;
+    use trace_commons_contributor_ffi::tc_settings_general_copy_json;
+    let copy = json_owned(tc_settings_general_copy_json());
+    assert_eq!(copy, serde_json::to_value(settings_general_copy()).unwrap());
+    assert_eq!(copy.as_object().unwrap().len(), 5);
     assert!(copy.as_object().unwrap().values().all(|v| v.is_string()));
 }
 
@@ -5878,7 +5900,7 @@ fn the_health_copy_crosses_the_abi_core_down_and_per_label() {
     let unknown = cstr_str("a-future-label");
     let banner = json_owned(unsafe { tc_health_copy_json(1, unknown.as_ptr(), 500) });
     assert_eq!(banner, serde_json::to_value(on_hold_copy()).unwrap());
-    assert_eq!(banner["title"], "Contributions are on hold.");
+    assert_eq!(banner["title"], "Contributions on hold.");
 
     // A label that is not UTF-8 is still a reported condition: the on-hold
     // banner, never NULL, which a shell would read as healthy.
@@ -6083,35 +6105,18 @@ fn the_external_url_allowlist_crosses_the_abi() {
 }
 
 #[test]
-fn the_quit_prompt_is_chosen_from_the_handle() {
-    isolated_stale_pointer_probe("the_quit_prompt_is_chosen_from_the_handle", || {
-        use trace_commons_contributor::quit_copy::{QuitRole, quit_prompt};
-        use trace_commons_contributor_ffi::tc_quit_prompt_json;
+fn the_quit_prompt_names_what_quitting_stops() {
+    use trace_commons_contributor::quit_copy::quit_prompt;
+    use trace_commons_contributor_ffi::tc_quit_reason_prompt_json;
+    // Nothing live: no prompt, and no error recorded for it.
+    assert!(tc_quit_reason_prompt_json(0, 0).is_null());
+    for (compute, private_ai) in [(1, 0), (0, 1), (1, 1), (7, -1)] {
         assert_eq!(
-            json_owned(unsafe { tc_quit_prompt_json(std::ptr::null()) }),
-            serde_json::to_value(quit_prompt(QuitRole::Unavailable)).unwrap()
+            json_owned(tc_quit_reason_prompt_json(compute, private_ai)),
+            serde_json::to_value(quit_prompt(compute != 0, private_ai != 0)).unwrap(),
+            "({compute}, {private_ai})"
         );
-        let dir = tempfile::tempdir().unwrap();
-        let h = start(dir.path());
-        let hosting = json_owned(unsafe { tc_quit_prompt_json(h) });
-        assert_eq!(
-            hosting,
-            serde_json::to_value(quit_prompt(QuitRole::Hosting)).unwrap()
-        );
-        assert_eq!(hosting["role"], "hosting");
-        unsafe { tc_daemon_stop(h) };
-        assert_eq!(
-            json_owned(unsafe { tc_quit_prompt_json(h) })["role"],
-            "unavailable"
-        );
-        unsafe { tc_handle_free(h) };
-        // A freed handle is refused, not dereferenced, and has no watcher.
-        assert_eq!(
-            json_owned(unsafe { tc_quit_prompt_json(h) })["role"],
-            "unavailable"
-        );
-        assert_last_error_contains("invalid-handle-pointer");
-    });
+    }
 }
 
 #[test]
@@ -6121,6 +6126,26 @@ fn the_withdrawal_confirmation_prompt_crosses_the_abi() {
     let prompt = take_owned(tc_withdrawal_confirmation_prompt_text());
     assert_eq!(prompt, confirmation_prompt_unknown());
     assert!(prompt.contains("cannot be recalled"));
+}
+
+#[test]
+fn the_windows_words_cross_the_abi() {
+    use trace_commons_contributor::preview_copy::windows_words_copy;
+    use trace_commons_contributor_ffi::tc_windows_words_copy_json;
+    let value = json_owned(tc_windows_words_copy_json());
+    assert_eq!(value, serde_json::to_value(windows_words_copy()).unwrap());
+    assert_eq!(
+        value
+            .pointer("/credit_icon_animation_toggle")
+            .and_then(|v| v.as_str()),
+        Some("Animate taskbar and tray icons")
+    );
+    // The Mac's switch keeps its own words.
+    let mac = trace_commons_contributor::preview_copy::monitor_screens_copy().home_history;
+    assert_eq!(
+        mac.credit_icon_animation_toggle,
+        "Animate Dock and menu bar icons"
+    );
 }
 
 #[test]
@@ -6494,4 +6519,23 @@ fn managed_session_actions_cross_tc_call_and_refuse_an_unknown_session() {
         );
     }
     stop(h);
+}
+
+/// What a shell says when the clipboard or the background service fails
+/// crosses the ABI as the crate's own payload, with no handle.
+#[test]
+fn the_shell_failure_copy_crosses_the_abi() {
+    use trace_commons_contributor::managed::copy;
+    let json = take_owned(tc_shell_failure_copy());
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    assert_eq!(
+        parsed,
+        serde_json::to_value(copy::shell_failure_copy()).expect("the payload serialises")
+    );
+    assert_eq!(parsed["clipboard_failed"], "Couldn't copy. Try again.");
+    assert!(
+        parsed["daemon_start_failed"]
+            .as_str()
+            .is_some_and(|line| line.contains("couldn't start its background service"))
+    );
 }

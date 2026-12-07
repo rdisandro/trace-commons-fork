@@ -96,6 +96,7 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     ("analytics_subscriptions_title", "Subscription limits"),
     ("analytics_subscriptions_provider_codex", "Codex"),
     ("analytics_subscriptions_provider_claude", "Claude"),
+    ("analytics_subscriptions_provider_gemini", "Gemini"),
     // "Claude", not "Claude Code", in Insights and usage (owner, approved
     // 2026-10-28).
     // Approved by the owner 2026-11-04 (Settings copy pass 2, P118).
@@ -137,6 +138,11 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
         "analytics_subscriptions_claude_keychain_pending",
         "Keychain access hasn't finished. Check for a macOS prompt before choosing Refresh again.",
     ),
+    // The same state off the Mac, with no Keychain or macOS (owner, 2026-11-21).
+    (
+        "analytics_subscriptions_credential_pending",
+        "Credential access hasn't finished. Check for a prompt before choosing Refresh again.",
+    ),
     (
         "analytics_subscriptions_claude_auth_changed",
         "Claude credentials changed while usage was read. Choose Refresh again.",
@@ -175,6 +181,27 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
         "analytics_subscriptions_setting_claude",
         "Show Claude usage",
     ),
+    (
+        "analytics_subscriptions_setting_gemini",
+        "Show Gemini usage",
+    ),
+    (
+        "analytics_subscriptions_gemini_detail",
+        "Reads your Gemini sign-in only when you press Refresh.",
+    ),
+    (
+        "analytics_subscriptions_gemini_expired",
+        "Gemini sign-in expired. Sign in to Gemini, then choose Refresh.",
+    ),
+    (
+        "analytics_subscriptions_gemini_scope",
+        "This Gemini sign-in cannot read usage. Check usage in Gemini.",
+    ),
+    (
+        "analytics_subscriptions_gemini_auth_changed",
+        "Gemini sign-in changed. Choose Refresh.",
+    ),
+    ("analytics_subscriptions_empty", "No usage to show."),
     (
         "analytics_subscriptions_codex_detail",
         "Reads your Codex sign-in only when you press Refresh.",
@@ -234,6 +261,7 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     // both); a window the provider does not report has no rows.
     ("analytics_usage_session_resets", "Session resets"),
     ("analytics_usage_weekly_resets", "Weekly resets"),
+    ("analytics_limits_resets_in", "Resets in {time}"),
     // NEAR AI tokens beside its spend, and under its spend on By project.
     ("analytics_usage_tokens", "{t} tokens"),
     ("analytics_usage_near_ai", "NEAR AI"),
@@ -242,6 +270,15 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     (
         "analytics_credit_scope_near_ai",
         "Charged for NEAR AI calls from this Mac.",
+    ),
+    // The same note where "this Mac" would be false (owner, 2026-11-21).
+    (
+        "analytics_credit_scope_near_ai_windows",
+        "Charged for NEAR AI calls from this PC.",
+    ),
+    (
+        "analytics_credit_scope_near_ai_linux",
+        "Charged for NEAR AI calls from this computer.",
     ),
     ("analytics_usage_by_project", "By project"),
     ("analytics_usage_by_project_a11y", "{label} by project"),
@@ -258,6 +295,8 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     // "Claude" everywhere, never "Claude Code" (owner, 2026-10-28).
     ("analytics_credit_tool_claude_code", "Claude"),
     ("analytics_credit_tool_codex", "Codex"),
+    ("analytics_credit_tool_gemini_cli", "Gemini CLI"),
+    ("analytics_credit_tool_antigravity", "Antigravity"),
     ("analytics_subscriptions_default_login", "Default login"),
     ("analytics_subscriptions_session", "Session"),
     ("analytics_subscriptions_weekly", "Weekly"),
@@ -405,6 +444,14 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     (
         "analytics_source_codex",
         "Codex · total from first to last reading",
+    ),
+    (
+        "analytics_source_gemini_cli",
+        "Gemini CLI · counted per turn",
+    ),
+    (
+        "analytics_source_antigravity",
+        "Antigravity · counted per turn",
     ),
     (
         "analytics_codex_interval",
@@ -852,6 +899,7 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
     // (mockups approved by the product owner, 2026-10-29). Money is a
     // `{x}` hole, always at API list prices for Claude and Codex.
     ("analytics_tab_benchmarks", "Benchmarks"),
+    ("analytics_tab_skills", "Skills"),
     ("analytics_tile_spend", "AI spend"),
     ("analytics_tile_top_model", "Top model"),
     ("analytics_tile_credits", "Credits earned"),
@@ -989,3 +1037,48 @@ pub const ANALYTICS_COPY: &[(&str, &str)] = &[
         "Your own data will replace it once trace activity is provided.",
     ),
 ];
+
+#[cfg(test)]
+mod off_mac_wording_tests {
+    use super::ANALYTICS_COPY;
+
+    fn word(key: &str) -> &'static str {
+        ANALYTICS_COPY
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    #[test]
+    fn windows_and_linux_never_name_the_mac_in_these_lines() {
+        assert_eq!(
+            word("analytics_credit_scope_near_ai_windows"),
+            "Charged for NEAR AI calls from this PC."
+        );
+        assert_eq!(
+            word("analytics_credit_scope_near_ai_linux"),
+            "Charged for NEAR AI calls from this computer."
+        );
+        let pending = word("analytics_subscriptions_credential_pending");
+        assert!(!pending.contains("macOS") && !pending.contains("Keychain"));
+    }
+
+    #[test]
+    fn each_shell_reads_its_own_line() {
+        let gtk = include_str!("../../../trace-commons-contributor-gtk/src/ui/insights_usage.rs");
+        assert!(gtk.contains("\"analytics_credit_scope_near_ai_linux\""));
+        assert!(!gtk.contains("\"analytics_credit_scope_near_ai\""));
+
+        let windows = include_str!(
+            "../../../../windows/src/TraceCommons.App/Controls/InsightsView.UsageCards.cs"
+        );
+        assert!(windows.contains("\"analytics_credit_scope_near_ai_windows\""));
+        assert!(!windows.contains("\"analytics_credit_scope_near_ai\""));
+
+        let subscriptions =
+            include_str!("../../../../windows/src/TraceCommons.Interop/SubscriptionUsage.cs");
+        assert!(subscriptions.contains("\"analytics_subscriptions_credential_pending\""));
+        assert!(!subscriptions.contains("\"analytics_subscriptions_claude_keychain_pending\""));
+    }
+}

@@ -1,16 +1,22 @@
 # Signed releases of the contributor apps. Tag-driven: push a tag like
 # `app-v0.2.0`.
 #
-# A tag push builds and publishes macOS ONLY. Native macOS is the lead
-# client, and the Windows, Linux (GTK flatpak) and Tauri shells are frozen,
-# so the `windows`, `windows-app` and `linux-flatpak` jobs run only on a
-# workflow_dispatch that names them (platform=all, windows or linux). A
-# dispatch never publishes: every publication step below is guarded on
-# `github.event_name == 'push'`, so those jobs' own publish steps are now
-# unreachable, and the GitHub Release, the MSIX .appinstaller feed and the
-# flatpak repo stay at the last release that built them (app-v0.23.0).
-# `publish` and `publish-updates` still branch on each platform's result,
-# so turning a platform back on for tags is a change to its `if:` alone.
+# A tag push builds and publishes macOS and the Windows MSIX
+# (`windows-app`): the DMG, the signed MSIX and its .appinstaller feed in
+# the bucket, and both on the GitHub Release. The Windows zips (`windows`)
+# and the Linux GTK app (`linux-flatpak`, back in development) are not
+# released on tags; those two jobs run only on a workflow_dispatch that
+# names them (platform=all, windows or linux), and the flatpak repo stays at
+# the last release that built it (app-v0.23.0).
+#
+# A dispatch never publishes, with one exception: `publish_windows_app`
+# set, publishes the `windows-app` job's MSIX and feed to the bucket. Use
+# main for a Windows-only release or the matching `app-v<version>` tag
+# to re-publish the Windows leg of a tag release. A dispatch never cuts
+# or edits the GitHub Release and never writes updates/latest.json.
+# `release-config` refuses such a dispatch on any other ref.
+# Release attestation is shared by all publishing paths. `publish` and
+# `publish-updates` also branch on each platform's result.
 # The Tauri app is not built here or anywhere else for release.
 #
 # Three independent jobs rather than a matrix. The packaging steps share
@@ -45,6 +51,14 @@ on:
         description: Also build and sign an MSIX (unproven; never runs on a tag push)
         type: boolean
         default: false
+      # Off by default. Publishing dispatches are restricted by release-config.
+      publish_windows_app:
+        description: Publish the Windows MSIX and feed (main with platform windows, or the matching app-v tag)
+        type: boolean
+        default: false
+
+env:
+  TC_FEATURE_PROFILE: production
 
 concurrency:
   group: release-apps-${{ github.ref }}
@@ -52,47 +66,61 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 jobs:
   # Every credential a tag push spends is checked here, before a single
-  # byte is signed or uploaded. Without it the first thing a missing
-  # HOMEBREW_TAP_TOKEN stops is the cask bump -- which runs in `publish`,
-  # after two signed artifacts exist and both GCS buckets have already
-  # moved. release-contributor.yml has had this shape since it was written;
+  # byte is signed or uploaded, so a missing one fails the run before two
+  # signed artifacts exist and both GCS buckets have already moved.
+  # release-contributor.yml has had this shape since it was written;
   # this is the same idea with this workflow's own credential list.
   #
   # The list is enumerated from what release-apps.yml actually reads, NOT
-  # copied from release-contributor.yml: this workflow never touches
-  # WINGET_PKGS_TOKEN, and its update manifests take their signing key from
-  # Secret Manager rather than from
-  # vars.TRACE_COMMONS_UPDATE_PUBLIC_KEY_HEX. Requiring either here would
+  # copied from release-contributor.yml: its update manifests take their
+  # signing key from Secret Manager rather than from
+  # vars.TRACE_COMMONS_UPDATE_PUBLIC_KEY_HEX. Requiring that here would
   # fail releases over configuration nothing in this file consumes.
   #
   # `environment: release` is load-bearing and not just symmetry with the
   # signing jobs: values scoped to `release` (the AZURE_SIGNING_* variables
   # are) read as empty in a job without the environment, so this pre-flight
-  # would refuse every release that checks one. A tag push no longer checks
-  # the Azure values, but the declaration stays so that putting Windows back
-  # on tags needs no change here. The environment carries no protection
-  # rules, so declaring it adds no approval step.
+  # would refuse every release that checks one. The declaration stays
+  # whether or not a tag push checks the Azure values, so moving the Windows
+  # MSIX on or off tags needs no change here. The environment carries no
+  # protection rules, so declaring it adds no approval step.
   release-config:
     name: verify release configuration
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 5
     steps:
-      # Dispatch runs build and sign but never publish (every publication
-      # step in this file is guarded on `github.event_name == 'push'`), so
-      # they are not held to the publishing credentials.
+      - name: Verify the Windows publishing dispatch ref
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_windows_app
+        env:
+          REF: ${{ github.ref }}
+          INPUT_VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" = "refs/heads/main" ] && [ "$PLATFORM" = windows ]; then
+            exit 0
+          fi
+          if [ "$REF" = "refs/tags/app-v$INPUT_VERSION" ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = all ]; }; then
+            exit 0
+          fi
+          echo "refusing to publish: use main with platform=windows or the matching app-v tag with platform=windows or all" >&2
+          exit 1
+
+      # Dispatch runs build and sign but do not publish (every publication
+      # step in this file is guarded on `github.event_name == 'push'`, the
+      # windows-app job's also on publish_windows_app), so a dispatch is held
+      # to the publishing credentials only when publish_windows_app is set.
       #
-      # A tag push builds macOS only, so the Azure Trusted Signing values
-      # the Windows jobs spend are not required here. Those jobs run only on
-      # a dispatch, which this step does not check. The two GCP values stay:
-      # `publish-updates` uploads latest.json and the appcast with them.
+      # A tag push builds macOS and the Windows MSIX, so the Azure Trusted
+      # Signing values `windows-app` spends are required here too. The two
+      # GCP values are spent by `windows-app` (the feed) and
+      # `publish-updates` (latest.json and the appcast).
       - name: Confirm tag-release credentials are configured
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.publish_windows_app
         env:
           # macOS: Developer ID signing, notarization, and the Sparkle
           # public key make-release-dmg.sh refuses to build without.
@@ -103,14 +131,21 @@ jobs:
           MACOS_NOTARY_ASC_KEY_ID: ${{ secrets.MACOS_NOTARY_ASC_KEY_ID }}
           MACOS_NOTARY_ASC_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ASC_ISSUER_ID }}
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
-          # GCS: the update manifest and the appcast (publish-updates)
-          # authenticate with these. The flatpak repo and the Windows
-          # .appinstaller feed use them too, but only from the dispatch-only
-          # jobs, which never publish.
+          # GCS: the Windows .appinstaller feed (windows-app), the update
+          # manifest and the appcast (publish-updates) authenticate with
+          # these. The flatpak repo uses them too, but only from the
+          # dispatch-only linux-flatpak job, which never publishes.
           GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
           GCP_FLATPAK_PUBLISHER_SA: ${{ secrets.GCP_FLATPAK_PUBLISHER_SA }}
-          # Cross-repository: the cask bump in `publish`.
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          # Windows: Azure Trusted Signing for the MSIX (windows-app).
+          # Variables on the `release` environment, hence the job's
+          # `environment: release`.
+          AZURE_SIGNING_CLIENT_ID: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          AZURE_SIGNING_TENANT_ID: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          AZURE_SIGNING_SUBSCRIPTION_ID: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
         run: |
           set -euo pipefail
           missing=()
@@ -124,7 +159,12 @@ jobs:
             SPARKLE_PUBLIC_ED_KEY \
             GCP_WIF_PROVIDER \
             GCP_FLATPAK_PUBLISHER_SA \
-            HOMEBREW_TAP_TOKEN
+            AZURE_SIGNING_CLIENT_ID \
+            AZURE_SIGNING_TENANT_ID \
+            AZURE_SIGNING_SUBSCRIPTION_ID \
+            AZURE_SIGNING_ENDPOINT \
+            AZURE_SIGNING_ACCOUNT \
+            AZURE_SIGNING_PROFILE
           do
             # Indirect expansion, so the names above are the single list and
             # cannot drift from the tests below them.
@@ -134,7 +174,7 @@ jobs:
             printf 'refusing to release: missing configuration: %s\n' "${missing[*]}" >&2
             exit 1
           fi
-          echo "all 10 release credentials are present"
+          echo "all 15 release credentials are present"
 
   version:
     name: resolve version
@@ -145,6 +185,8 @@ jobs:
       build: ${{ steps.v.outputs.build }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       # CFBundleVersion must increase monotonically across releases.
       # GitHub's run_number is monotonic per workflow and increments with every
@@ -196,6 +238,119 @@ jobs:
             exit 1
           fi
 
+      - name: Confirm the Windows publication matches the contributor version
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_windows_app
+        env:
+          WINDOWS_VERSION: ${{ steps.v.outputs.short }}
+        run: |
+          set -euo pipefail
+          MANIFEST=crates/trace-commons-contributor/Cargo.toml
+          PACKAGE_VERSION="$(awk -F '"' '/^version = "/ { print $2; exit }' "$MANIFEST")"
+          if [ "$PACKAGE_VERSION" != "$WINDOWS_VERSION" ]; then
+            echo "refusing to publish: $MANIFEST is $PACKAGE_VERSION, Windows version is $WINDOWS_VERSION" >&2
+            exit 1
+          fi
+
+  release-attestation:
+    name: Verify live Red Sandbox attestation
+    runs-on: ubuntu-24.04
+    # 35: the production-pin step adds an rts recompile and a third live run.
+    timeout-minutes: 35
+    env:
+      RUSTFLAGS: "-D warnings"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Verify the policy compiled into Gateway's locked rts dependency.
+      # A verifier built from upstream main could have accepted newer pins.
+      - name: Resolve the locked Red Sandbox revision
+        id: rts
+        shell: bash
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import re
+          import tomllib
+
+          with open("Cargo.lock", "rb") as lock:
+              packages = tomllib.load(lock)["package"]
+          sources = [package.get("source", "") for package in packages if package["name"] == "rts"]
+          if len(sources) != 1:
+              raise SystemExit("expected exactly one locked rts package")
+          source = re.fullmatch(
+              r"git\+https://github\.com/nearai/nearai-red-sandbox\?rev=([0-9a-f]{40})#\1",
+              sources[0],
+          )
+          if source is None:
+              raise SystemExit("expected rts pinned to an exact nearai/nearai-red-sandbox commit")
+          print(f"revision={source.group(1)}")
+          PYTHON
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: nearai/nearai-red-sandbox
+          ref: ${{ steps.rts.outputs.revision }}
+          path: release-red-sandbox
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
+        with:
+          toolchain: "1.96"
+
+      # A nested checkout otherwise inherits Gateway's Cargo workspace.
+      - name: Isolate the Red Sandbox Cargo workspace
+        shell: bash
+        run: cp -R release-red-sandbox "$RUNNER_TEMP/release-red-sandbox"
+
+      # Each environment is verified the way the app launches against it.
+      # Gateway no longer refuses a production build the attestation policy
+      # does not list: it shows the user a trust prompt instead. So pin drift
+      # is reported below, not blocking. A broken verifier still blocks here,
+      # because this pass runs every check except the compose pin (the TDX
+      # quote, TCB, report_data, mr_config_id and GPU checks) on production
+      # and on staging. Staging also accepts any compose the TEE measured
+      # (red_team::attest_options), because NEAR redeploys the staging gateway
+      # several times a day.
+      - name: Verify production and staging without the pin
+        working-directory: ${{ runner.temp }}/release-red-sandbox
+        shell: bash
+        env:
+          RTS_LIVE_NEAR_MODELS: deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated,Qwen/Qwen3.8-27B-abliterated
+        run: |
+          RTS_LIVE_NEAR_ENVIRONMENT=production RTS_LIVE_COMPOSE_POLICY=mr-config-only \
+            cargo test --locked --test live_attest -- --ignored --test-threads=1
+          RTS_LIVE_NEAR_ENVIRONMENT=staging RTS_LIVE_COMPOSE_POLICY=mr-config-only \
+            cargo test --locked --test live_attest -- --ignored --test-threads=1
+
+      # Production against the locked pin, with the feed keys so a build the
+      # feed endorses counts as listed too. Non-blocking: a failure here means
+      # production runs a build the policy does not list yet, which Gateway
+      # users meet as a trust prompt. The next step reports it. Under
+      # continue-on-error the step's outcome stays 'failure' while its
+      # conclusion is 'success'; the report step reads the outcome.
+      - name: Report production builds the policy does not list yet
+        id: production-pin
+        continue-on-error: true
+        # continue-on-error does not cover the job timeout, so bound the step.
+        timeout-minutes: 8
+        working-directory: ${{ runner.temp }}/release-red-sandbox
+        shell: bash
+        env:
+          RTS_LIVE_NEAR_MODELS: deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated,Qwen/Qwen3.8-27B-abliterated
+          RTS_LIVE_POLICY_FEED: "on"
+          RTS_ATTESTATION_POLICY_PUBLIC_KEYS_HEX: 7b528575c138cd711ed863eb59a7a95d78d79d222a8a962ddb25196ccc14db5c,39982511b3d64da04fbb22cbec7e6040ae5c844ec750a428e6528f221ffd4d17
+        run: |
+          RTS_LIVE_NEAR_ENVIRONMENT=production RTS_LIVE_COMPOSE_POLICY=pinned \
+            cargo test --locked --test live_attest -- --ignored --test-threads=1
+
+      - name: Warn that production runs a build the policy does not list
+        if: steps.production-pin.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning::The production attestation check against the pinned and endorsed builds failed. Either NEAR AI production is running a build the attestation policy does not list yet, so Gateway users will see the trust prompt for it, or the check could not run; see the step log."
+
   macos:
     name: macOS signed DMG
     needs: [version, release-config]
@@ -221,9 +376,15 @@ jobs:
     # hang required reviewers or environment secrets, matching how the
     # Windows job is gated.
     environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       # Pinned by commit SHA, so dtolnay/rust-toolchain cannot infer the
       # toolchain from a ref name (@stable, @1.96) the way it does when
       # pinned to a branch or tag -- `toolchain` becomes a required input.
@@ -277,6 +438,24 @@ jobs:
       - name: Verify entitlements and reach the credential store
         run: ./scripts/ci/verify-macos-entitlements.sh macos/.build/Near.ai.app
 
+      - name: Verify the Gateway 1.0.11+ feature restrictions in the signed app
+        if: contains(fromJSON('["1.0.11", "1.0.12", "1.0.13", "1.0.14", "1.0.15", "1.0.16", "1.0.17", "1.0.18", "1.0.19", "1.0.20", "1.0.21"]'), needs.version.outputs.short)
+        run: |
+          set -euo pipefail
+          config_dir="$(mktemp -d)"
+          trap 'rmdir "$config_dir"' EXIT
+          export TRACE_COMMONS_FEATURE_FLAGS='{"insights_skills":true}'
+          macos/.build/Near.ai.app/Contents/MacOS/near-ai --config-dir "$config_dir" --json feature-flags |
+            jq -e '
+              . as $snapshot |
+              .environment == "production" and
+              .environment_variable_error == "feature-environment-override-unavailable" and
+              $snapshot.flags["insights_skills"].enabled == false and
+              $snapshot.local_override_allowed["insights_skills"] == false and
+              $snapshot.flags["claude_desktop_private_ai"].enabled == false and
+              $snapshot.local_override_allowed["claude_desktop_private_ai"] == true
+            '
+
       # make-app-bundle.sh lipos the FFI dylib and passes
       # `swift build --arch arm64 --arch x86_64`, so the DMG is universal and
       # the artifact name no longer carries an arch suffix.
@@ -286,7 +465,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          OUT="Near.ai-${SHORT_VERSION}.dmg"
+          OUT="Gateway-${SHORT_VERSION}.dmg"
           cp macos/.build/Near.ai.dmg "dist/$OUT"
           # The DMG is signed, notarized and stapled by this point, so this
           # checksum already covers the final bytes -- unlike the Windows and
@@ -313,15 +492,29 @@ jobs:
     # Dispatch only: a tag push releases macOS alone (see the header).
     if: >-
       github.event_name == 'workflow_dispatch' &&
+      !inputs.publish_windows_app &&
       (inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-latest
     # The federated credential's subject is
     # repo:...:environment:release, so this job must declare the environment
     # or the OIDC token will not match and signing fails at auth.
     environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     timeout-minutes: 60
+    # Link the C runtime statically. Without it every Rust binary imports
+    # vcruntime140.dll, which a stock Windows does not have (only the Visual
+    # C++ Redistributable installs it), so the binaries fail to load on a
+    # clean machine. RUSTFLAGS in the environment overrides any
+    # .cargo/config rustflags, so it is set here, per job.
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
           toolchain: "1.96"
@@ -332,6 +525,9 @@ jobs:
 
       - name: Build the CLI
         run: cargo build --locked --release --bin trace-commons-contributor --bin near-ai -p trace-commons-contributor --target x86_64-pc-windows-msvc
+
+      - name: Check the CLI needs no Visual C++ runtime
+        run: python -I scripts/ci/check-no-vc-runtime.py target/x86_64-pc-windows-msvc/release/trace-commons-contributor.exe target/x86_64-pc-windows-msvc/release/near-ai.exe
 
       # The WinUI desktop app, from here to the second signing pass below.
       #
@@ -360,6 +556,9 @@ jobs:
       # optimisation.
       - name: Build the contributor FFI cdylib
         run: cargo build --locked --release -p trace-commons-contributor-ffi --target x86_64-pc-windows-msvc
+
+      - name: Check the FFI cdylib needs no Visual C++ runtime
+        run: python -I scripts/ci/check-no-vc-runtime.py target/x86_64-pc-windows-msvc/release/trace_commons_contributor_ffi.dll
 
       # Self-contained and unpackaged (WindowsPackageType=None, SelfContained,
       # WindowsAppSDKSelfContained -- all three set in the csproj), so the
@@ -572,6 +771,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $_" }
           }
 
+      # W25-D2 (a): the signed app, in the publish tree that ships, reaches the
+      # Windows Credential Manager before it is packaged. The Windows
+      # counterpart of the launch check in verify-macos-entitlements.sh; the
+      # app answers before it opens a window, so no console session is needed.
+      - name: Verify the signed app reaches the Windows Credential Manager
+        shell: pwsh
+        run: |
+          ./scripts/windows/verify-credential-store.ps1 -App "$env:GITHUB_WORKSPACE/app-publish/TraceCommons.exe"
+          exit $LASTEXITCODE
+
       # After signing, so the provenance covers the signed bytes rather than the
       # unsigned build output. The Authenticode signature travels inside the .exe,
       # so provenance on the exe covers what a contributor executes; the zip is
@@ -725,19 +934,31 @@ jobs:
 
   windows-app:
     name: Windows signed MSIX
-    needs: [version, release-config]
-    # Dispatch only: a tag push releases macOS alone (see the header).
+    needs: [version, release-config, release-attestation]
+    # A tag push releases the MSIX alongside macOS (see the header).
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      (inputs.platform == 'all' || inputs.platform == 'windows')
+      github.event_name == 'push' ||
+      inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     # Same reason as the `windows` job above: the federated credential's
     # subject is repo:...:environment:release, so this job must declare the
     # environment or the OIDC token will not match and signing fails at auth.
     environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     timeout-minutes: 60
+    # Static C runtime, for the same reason as the `windows` job: the MSIX
+    # bundles no vcruntime140.dll and declares no VCLibs dependency, so a
+    # cdylib that imports it fails to load on a machine without the Visual
+    # C++ Redistributable.
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master@2026-05-27
         with:
           toolchain: "1.96"
@@ -760,6 +981,12 @@ jobs:
 
       - name: Build the contributor FFI cdylib
         run: cargo build --locked -p trace-commons-contributor-ffi --release
+
+      - name: Build the managed-session helper
+        run: cargo build --locked -p trace-commons-contributor --bin near-ai --release
+
+      - name: Check the FFI cdylib and helper need no Visual C++ runtime
+        run: python -I scripts/ci/check-no-vc-runtime.py target/release/trace_commons_contributor_ffi.dll target/release/near-ai.exe
 
       # Compile first, package later. The publisher the package must carry is
       # not known until a certificate has actually signed something, so the
@@ -856,6 +1083,15 @@ jobs:
           if ($found.Count -ne 1) {
             throw "expected exactly 1 .msix, found $($found.Count): $($found.Name -join ', ')"
           }
+          $archive = [IO.Compression.ZipFile]::OpenRead($found[0].FullName)
+          try {
+            $helper = $archive.GetEntry("near-ai.exe")
+            if ($null -eq $helper -or $helper.Length -eq 0) {
+              throw "The MSIX must contain near-ai.exe beside TraceCommons.exe."
+            }
+          } finally {
+            $archive.Dispose()
+          }
           "path=$($found[0].FullName)" >> $env:GITHUB_OUTPUT
           "name=$($found[0].Name)" >> $env:GITHUB_OUTPUT
 
@@ -888,6 +1124,13 @@ jobs:
             throw "installed version $($installed.Version) does not match the stamped $env:QUAD"
           }
           Write-Host "registered $($installed.PackageFullName)"
+
+          # Probe from outside the package, just as Windows Terminal does.
+          $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$($installed.PackageFamilyName)\near-ai-gateway-helper.exe"
+          $version = & $alias --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^near-ai ') {
+            throw "Unable to run the installed managed-session helper through its execution alias."
+          }
 
       # The virtualization check. Files a packaged desktop app creates under
       # %LOCALAPPDATA% are redirected to a per-package private location
@@ -984,10 +1227,11 @@ jobs:
           QUAD: ${{ steps.identity.outputs.quad }}
           CERT_SUBJECT: ${{ steps.subject.outputs.subject }}
           PKG_NAME: ${{ steps.pkg.outputs.name }}
+          PKG_PATH: ${{ steps.pkg.outputs.path }}
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "${{ steps.pkg.outputs.path }}" "dist\$env:PKG_NAME" -Force
+          Copy-Item "$env:PKG_PATH" "dist\$env:PKG_NAME" -Force
           ./windows/scripts/make-appinstaller.ps1 `
             -PackageName Iqlusion.TraceCommons `
             -Publisher $env:CERT_SUBJECT `
@@ -995,7 +1239,8 @@ jobs:
             -ProcessorArchitecture x64 `
             -BaseUri https://storage.googleapis.com/tracecommons-flatpak/windows `
             -PackageFileName $env:PKG_NAME `
-            -OutputPath dist\TraceCommons.appinstaller
+            -FeedName NearAIGateway.appinstaller `
+            -OutputPath dist\NearAIGateway.appinstaller
           $hash = (Get-FileHash "dist\$env:PKG_NAME" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $env:PKG_NAME" | Out-File "dist\$env:PKG_NAME.sha256" -Encoding ascii -NoNewline
 
@@ -1010,18 +1255,20 @@ jobs:
           name: windows-msix
           path: dist/
 
-      # Publication is tag pushes only. A dispatch run still builds, signs,
-      # installs and verifies above, so the whole path is provable -- but it
-      # must never move what an installed client would actually pull.
+      # Publication is a tag push or an explicit publishing dispatch that
+      # passed the release-config and version checks.
+      # Any other dispatch still builds, signs, installs and verifies above,
+      # so the whole path is provable -- but it must never move what an
+      # installed client would actually pull.
       - name: Authenticate to GCP (workload identity federation; no key on the runner)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.publish_windows_app
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
           service_account: ${{ secrets.GCP_FLATPAK_PUBLISHER_SA }}
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.publish_windows_app
 
       # The package goes up FIRST. The feed is what clients follow, so a feed
       # that names a package not yet in the bucket is a window in which every
@@ -1051,7 +1298,7 @@ jobs:
       # package is uploaded before the feed that names it. Re-running the
       # job converges the bucket rather than layering onto it.
       - name: Publish
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.publish_windows_app
         shell: pwsh
         env:
           BUCKET: tracecommons-flatpak
@@ -1061,13 +1308,13 @@ jobs:
           gcloud storage cp "dist\$env:PKG_NAME" "gs://$env:BUCKET/windows/$env:PKG_NAME" `
             --content-type=application/msix --cache-control="public, max-age=31536000, immutable"
           if ($LASTEXITCODE -ne 0) { throw "uploading the package failed" }
-          gcloud storage cp "dist\TraceCommons.appinstaller" "gs://$env:BUCKET/windows/TraceCommons.appinstaller" `
+          gcloud storage cp "dist\NearAIGateway.appinstaller" "gs://$env:BUCKET/windows/NearAIGateway.appinstaller" `
             --content-type=application/appinstaller --cache-control="no-cache, max-age=0"
           if ($LASTEXITCODE -ne 0) { throw "uploading the feed failed" }
 
   linux-flatpak:
     name: Linux flatpak
-    needs: [version, release-config]
+    needs: [version, release-config, release-attestation]
     # Dispatch only: a tag push releases macOS alone (see the header).
     if: >-
       github.event_name == 'workflow_dispatch' &&
@@ -1080,12 +1327,17 @@ jobs:
     # Windows job this is protection rather than a hard auth requirement --
     # but a job holding a signing key is gated either way.
     environment: release
+    permissions:
+      contents: read
+      id-token: write
     # This manifest had never been built when the job was written. The
     # generous timeout is because a from-scratch flatpak build compiles the
     # whole GTK crate against the GNOME SDK with no cargo cache.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       # Ubuntu-archive packages only, so the runner image's vendor apt
       # sources are pure exposure. A bare `apt-get update` here fetches
@@ -1112,7 +1364,7 @@ jobs:
           # ai.tracecommons.Contributor.yml), so this job no longer needs
           # the extension at all.
           sudo flatpak install -y --noninteractive flathub \
-            org.gnome.Platform//46 org.gnome.Sdk//46
+            org.gnome.Platform//51 org.gnome.Sdk//51
 
       - name: Check the manifest's pinned rust against the crate's requirement
         run: |
@@ -1237,18 +1489,19 @@ jobs:
 
   publish:
     name: publish release
-    needs: [version, macos, windows, windows-app, linux-flatpak]
-    # On a tag push the Windows and Linux jobs are skipped (dispatch only),
-    # so their results read `skipped`, their paragraphs below are left out,
-    # and only the macOS DMG is attached. This job is push-only, so a
-    # dispatch that builds Windows or Linux never publishes them.
+    needs: [version, macos, windows, windows-app, linux-flatpak, release-attestation]
+    # On a tag push the `windows` zip and Linux jobs are skipped (dispatch
+    # only), so their results read `skipped`, their paragraphs below are
+    # left out, and the macOS DMG and the Windows MSIX are attached. This
+    # job is push-only, so a dispatch never cuts a Release.
     # Publish whatever succeeded: the three build jobs are independent
     # precisely so a Linux failure does not withhold a verified macOS DMG.
     # But always() alone would let this job run even when EVERY platform
-    # failed, with nothing to attach and no reason to touch the tap -- so the
-    # gate also requires at least one of them to have actually succeeded.
+    # failed, with nothing to attach -- so the gate also requires at least
+    # one of them to have actually succeeded.
     if: >-
       ${{ always() && github.event_name == 'push' &&
+          needs.release-attestation.result == 'success' &&
           (needs.macos.result == 'success' || needs.windows.result == 'success' ||
            needs.windows-app.result == 'success' ||
            needs.linux-flatpak.result == 'success') }}
@@ -1303,7 +1556,7 @@ jobs:
           LINUX_RESULT: ${{ needs.linux-flatpak.result }}
         run: |
           set -euo pipefail
-          NOTES="Trace Commons contributor apps."
+          NOTES="Near AI Gateway."
           if [ "$MACOS_RESULT" = success ]; then
             NOTES="$NOTES
 
@@ -1326,7 +1579,7 @@ jobs:
             NOTES="$NOTES
 
           Windows app: install the signed MSIX from
-          https://storage.googleapis.com/tracecommons-flatpak/windows/TraceCommons.appinstaller
+          https://storage.googleapis.com/tracecommons-flatpak/windows/NearAIGateway.appinstaller
           Windows keeps it up to date from that same address afterwards."
           fi
           if [ "$LINUX_RESULT" = success ]; then
@@ -1344,137 +1597,6 @@ jobs:
             --notes "$NOTES" \
             dist/*/*
 
-      # HOMEBREW_TAP_TOKEN is a fine-grained PAT scoped to
-      # TraceCommons/homebrew-tap with contents and pull-request write.
-      # github.token cannot reach another repository, which is why this
-      # secret exists. Merging a pull request needs pull-request write and
-      # nothing beyond it, so the same secret covers the auto-merge below.
-      #
-      # This still opens a pull request rather than pushing to the tap's
-      # default branch -- the pull request is the audit trail, and the place
-      # the tap's own checks run -- but it now merges that pull request
-      # itself. Leaving the merge to a human is what left eleven bump pull
-      # requests open back to 0.4.1 while the tap kept serving cask 0.4.0 to
-      # everyone who had already tapped us: releases shipped, Homebrew users
-      # silently stopped receiving them.
-      #
-      # The gate this comment used to attribute to the pull request is not
-      # the pull request at all -- it is `if: needs.macos.result ==
-      # 'success'` on this step. The macOS job builds, signs, notarizes and
-      # staples the DMG, and only writes the checksum read below once all of
-      # that has succeeded, so a failed verification never reaches here.
-      # That gate is what is preserved; the human merge was never the gate.
-      - name: Open a cask bump
-        if: needs.macos.result == 'success'
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          SHORT_VERSION: ${{ needs.version.outputs.short }}
-        run: |
-          set -euo pipefail
-          V="$SHORT_VERSION"
-          # No -arm64 suffix: the DMG is universal now. This reads the
-          # checksum THIS run's macOS job produced, out of the artifact
-          # downloaded into dist/. It is the only source of a hash anywhere
-          # in this step.
-          SHA="$(awk '{print $1}' dist/macos-dmg/Near.ai-"$V".dmg.sha256)"
-          # Clone with the token IN the remote URL. `gh repo clone` leaves a
-          # plain HTTPS remote, and GH_TOKEN authenticates the gh CLI but NOT
-          # raw `git push` -- which failed on the first real release with
-          # "could not read Username for https://github.com".
-          #
-          # --single-branch --depth 1 fetches the tap's DEFAULT branch and
-          # nothing else. The bump branch is never fetched, checked out or
-          # read at any point. That is what makes a stale checksum
-          # structurally impossible to carry across a re-run: the branch is
-          # rebuilt from the tap's default branch plus the $SHA computed
-          # above, so no previous attempt's bytes can survive into the push.
-          # app-v0.4.7 is why that matters -- the tag was re-cut, the DMG was
-          # rebuilt, and the branch left behind by the first run named a hash
-          # (5234e018...) that no longer matched the published asset
-          # (d60ce434...).
-          git clone --depth 1 --single-branch \
-            "https://x-access-token:${GH_TOKEN}@github.com/TraceCommons/homebrew-tap.git" tap
-          cd tap
-          BRANCH="bump-cask-$V"
-          git switch -c "$BRANCH"
-          sed -i "s/^  version \".*\"/  version \"$V\"/" Casks/trace-commons.rb
-          # Assert exactly one sha256 line before substituting: harmless
-          # today with a single hash, but a positional sed like the
-          # formula's awk would be needed the moment the cask grows an
-          # arch-conditional pair, and a silent no-op substitution would
-          # leave a stale hash paired with a bumped version.
-          SHA256_LINES="$(grep -c '^  sha256 "' Casks/trace-commons.rb)"
-          if [ "$SHA256_LINES" != 1 ]; then
-            echo "expected exactly one sha256 line in Casks/trace-commons.rb, found $SHA256_LINES" >&2
-            exit 1
-          fi
-          sed -i "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" Casks/trace-commons.rb
-          # The DMG and the bundle inside it were renamed from TraceCommons to
-          # Near.ai. A tap still naming the old files would bump to a url that
-          # 404s, so rewrite both stanzas here (a no-op once the tap carries
-          # the new names) and refuse to push unless both landed.
-          sed -i 's|/TraceCommons-#{version}\.dmg"|/Near.ai-#{version}.dmg"|' Casks/trace-commons.rb
-          sed -i 's|^  app "TraceCommons\.app"$|  app "Near.ai.app"|' Casks/trace-commons.rb
-          if ! grep -qF '/Near.ai-#{version}.dmg"' Casks/trace-commons.rb \
-            || ! grep -qxF '  app "Near.ai.app"' Casks/trace-commons.rb; then
-            echo "cask does not name Near.ai-#{version}.dmg and Near.ai.app; refusing to push a cask that points at a missing asset" >&2
-            exit 1
-          fi
-          # Prove the hash now in the file is the one computed from this
-          # run's DMG. Everything up to here is a hard failure by design: it
-          # runs before anything has been pushed, so refusing costs a
-          # package-manager bump, not a published release.
-          if ! grep -qF "$SHA" Casks/trace-commons.rb; then
-            echo "cask bump did not apply the checksum computed from this run's DMG; refusing to push a stale hash" >&2
-            exit 1
-          fi
-          git config user.name "trace-commons-release"
-          git config user.email "ops@tracecommons.ai"
-          if git diff --quiet; then
-            echo "the tap already carries version $V with $SHA; nothing to bump."
-            exit 0
-          fi
-          git commit -am "trace-commons $V"
-          # --force, not a plain push. `bump-cask-$V` already exists whenever
-          # a tag is deleted and re-cut, and the plain push was rejected with
-          # "! [rejected] (fetch first)", failing the whole publish job on
-          # app-v0.4.7 after every artifact had already published. Forcing is
-          # only safe because of the clone above: the branch being replaced
-          # cannot have contributed a single byte to what is being pushed.
-          git push --force -u origin "$BRANCH"
-          # A re-run finds its own pull request already open, and `gh pr
-          # create` exits non-zero on a duplicate head. The force-push has
-          # already updated that pull request's contents, so reuse it.
-          PR_URL="$(gh pr list --repo TraceCommons/homebrew-tap --head "$BRANCH" --state open --json url --jq '.[0].url // empty')"
-          if [ -z "$PR_URL" ]; then
-            # `--repo` changes gh's base repository but does not tell it which
-            # remote branch is the PR head. Without an explicit head, the real
-            # tag run aborts here even though the branch was pushed successfully.
-            PR_URL="$(gh pr create --fill --repo TraceCommons/homebrew-tap --head "$BRANCH")"
-          fi
-          echo "cask bump: $PR_URL"
-          # Deliberately NOT merged here. Auto-merge is disabled on
-          # TraceCommons/homebrew-tap, the default branch carries no branch
-          # protection, and the tap has no CI at all -- so `--auto` would
-          # fail outright and any fallback would be an immediate, ungated
-          # merge straight to what `brew upgrade` serves. That is the direct
-          # push this step exists to avoid, wearing a pull request as a
-          # disguise.
-          #
-          # Automating the merge is wanted, but it needs something to gate
-          # on first: a cask/formula audit workflow on the tap, auto-merge
-          # enabled, and that check required. Until then the merge stays a
-          # human step, and tap-bump-staleness.yml is what stops the queue
-          # growing unnoticed the way it did through 0.4.1-0.4.6.
-          echo "::notice::cask bump open at $PR_URL -- merge it, or brew upgrade keeps serving the previous version"
-          {
-            echo "### cask bump ready to merge"
-            echo
-            echo "[$PR_URL]($PR_URL)"
-            echo
-            echo "Homebrew serves the previous version until this is merged."
-          } >> "$GITHUB_STEP_SUMMARY"
-
   publish-updates:
     name: publish update manifests
     needs: [version, macos, windows, linux-flatpak, publish]
@@ -1490,9 +1612,14 @@ jobs:
     # macos-26, not ubuntu: Sparkle's sign_update is a macOS binary, and this
     # job signs the appcast.
     environment: release
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       # macOS ships LibreSSL at /usr/bin/openssl, which implements neither
       # `pkeyutl ... -rawin` nor `genpkey -algorithm ed25519` -- both of which
@@ -1577,10 +1704,10 @@ jobs:
           ARGS=()
 
           if [ "$MACOS_RESULT" = success ]; then
-            F="dist/macos-dmg/Near.ai-$V.dmg"
+            F="dist/macos-dmg/Gateway-$V.dmg"
             SHA="$(shasum -a 256 "$F" | awk '{print $1}')"
             SIZE="$(wc -c < "$F" | tr -d ' ')"
-            ARGS+=(--platform "macos-universal=$BASE/Near.ai-$V.dmg=$SHA=$SIZE")
+            ARGS+=(--platform "macos-universal=$BASE/Gateway-$V.dmg=$SHA=$SIZE")
           fi
 
           # Never true on a tag push now that `windows` is dispatch-only,
@@ -1679,8 +1806,8 @@ jobs:
           ./scripts/updates/generate-appcast.sh \
             --short-version "$V" \
             --build-version "$BUILD_VERSION" \
-            --dmg-url "https://github.com/$REPO/releases/download/app-v$V/Near.ai-$V.dmg" \
-            --dmg-path "dist/macos-dmg/Near.ai-$V.dmg" \
+            --dmg-url "https://github.com/$REPO/releases/download/app-v$V/Gateway-$V.dmg" \
+            --dmg-path "dist/macos-dmg/Gateway-$V.dmg" \
             --sign-update "$SIGN_UPDATE" \
             --ed-key-file "$RUNNER_TEMP/sparkle-ed-key" \
             --out dist/updates/appcast.xml

@@ -54,18 +54,36 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
     /// </summary>
     private bool _offerSeen;
 
-    public PrivateInferenceViewModel(DaemonHost host, bool requiresSession = false)
+    /// <param name="credential">
+    /// The window's one credential flag, which the spending picker waits for
+    /// wherever it is drawn; a page of its own when none is given.
+    /// </param>
+    public PrivateInferenceViewModel(DaemonHost host, bool requiresSession = false, CredentialActivity? credential = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _requiresSession = requiresSession;
-        Funding = new NearAiFunding(_copy,
+        Credential = credential ?? new CredentialActivity();
+        Funding = CreateFunding();
+        SettingsFunding = CreateFunding();
+    }
+
+    private NearAiFunding CreateFunding() => new(_copy,
             parameters => _host.CallAsync(NearAiFunding.Method, parameters),
             () => _host.IsRunning,
             async uri => await Windows.System.Launcher.LaunchUriAsync(uri),
             () => _host.ConnectionGeneration);
-    }
 
     public NearAiFunding Funding { get; }
+    internal NearAiFunding SettingsFunding { get; }
+
+    private void UpdateFundingCredential(bool busy)
+    {
+        bool balanceChanged = Funding.CredentialChanged(_credential.SessionState, busy);
+        bool settingsChanged = SettingsFunding.CredentialChanged(_credential.SessionState, busy);
+        if (busy) return;
+        if (balanceChanged) _ = Funding.RefreshAsync();
+        if (settingsChanged) _ = SettingsFunding.RefreshAsync();
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -76,7 +94,27 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
 
     public string Title => _copy?.SettingsTitle ?? string.Empty;
 
+    public string PanelRefresh => _copy?.PanelRefresh ?? string.Empty;
+    public string ToolsEyebrow => _copy?.PanelToolsEyebrow ?? string.Empty;
+    public string ConnectionEyebrow => _copy?.PanelConnectionEyebrow ?? string.Empty;
+    public string ToolsRefreshName => _copy?.PanelToolsRefreshAccessibility ?? string.Empty;
+    public string ConnectionRefreshName => _copy?.PanelConnectionRefreshAccessibility ?? string.Empty;
+
     public string Subtitle => _copy?.Subtitle ?? string.Empty;
+
+    /// <summary>The card that opens Settings: the core's title and help text (InferenceAccount.swift:125-145).</summary>
+    public string SettingsLinkTitle => _copy?.PanelSettingsTitle ?? string.Empty;
+
+    public string SettingsLinkHelp => _copy?.PanelSettingsOpenAccessibility ?? string.Empty;
+
+    /// <summary>
+    /// The tab's heading row as the Mac draws it (spec W19-D1 (a),
+    /// <c>PrivateAIInspectorView</c>): the status title, the state's chip and
+    /// sentence, and the subtitle. Empty words until the core's arrive.
+    /// </summary>
+    public PrivateAIHeading Heading => _copy is null
+        ? new PrivateAIHeading(string.Empty, string.Empty, TraceCommons.Interop.Shell.DotStatus.None, string.Empty, string.Empty)
+        : PrivateAIHeading.For(_state, _copy);
 
     public string What => _copy?.OfferWhat ?? string.Empty;
 
@@ -427,7 +465,17 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
     /// </summary>
     private string? _attemptId;
 
-    private bool _credentialBusy;
+    /// <summary>
+    /// The credential action in flight, shared with the spending prompt and
+    /// picker (<see cref="CredentialActivity"/>), which wait for it.
+    /// </summary>
+    public CredentialActivity Credential { get; }
+
+    private bool _credentialBusy
+    {
+        get => Credential.Busy;
+        set => Credential.Busy = value;
+    }
 
     public string CredentialTitle => _copy?.CredentialTitle ?? string.Empty;
 
@@ -481,18 +529,19 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
     public string CredentialActionPreamble =>
         NearAiCredentialSurface.ActionPreamble(OfferedAction, _copy) ?? string.Empty;
 
-    public bool HasCredentialActionPreamble => CredentialActionPreamble.Length > 0;
+    public bool HasCredentialActionPreamble => HasCredentialAction && CredentialActionPreamble.Length > 0;
 
     /// <summary>
     /// Whether there is an action to draw at all. A state this build could
     /// not read offers nothing.
     /// </summary>
     public bool ShowCredentialSignIn => HasCredentialAction && OfferedAction == CredentialAction.Obtain;
-    public bool ShowCredentialOtherAction => HasCredentialAction && OfferedAction != CredentialAction.Obtain;
+    public bool ShowCredentialOtherAction => HasCredentialAction && OfferedAction == CredentialAction.Cancel;
     public bool ShowAccountBalance => _copy is not null && OfferedAction != CredentialAction.Obtain;
+    public bool ShowsCredentialShortcut => OfferedAction != CredentialAction.Forget || HasBalanceAction;
 
     public bool HasCredentialAction =>
-        OfferedAction != CredentialAction.None && _copy is not null;
+        OfferedAction is CredentialAction.Obtain or CredentialAction.Cancel && _copy is not null;
 
     /// <summary>
     /// Whether the credential control may be pressed.
@@ -579,7 +628,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
             _attemptId = null;
         }
 
-        Funding.CredentialChanged(_credential.SessionState, _credentialBusy);
+        UpdateFundingCredential(_credentialBusy);
         RaiseCredential();
 
         // And what is left in the account that key belongs to. Not while a
@@ -611,7 +660,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         }
 
         _credentialBusy = true;
-        Funding.CredentialChanged(_credential.SessionState, true);
+        UpdateFundingCredential(true);
         Raise(nameof(CredentialControlsEnabled));
         try
         {
@@ -646,7 +695,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         finally
         {
             _credentialBusy = false;
-            Funding.CredentialChanged(_credential.SessionState, false);
+            UpdateFundingCredential(false);
             Raise(nameof(CredentialControlsEnabled));
         }
     }
@@ -725,7 +774,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         Func<DaemonResponse, PrivateInferenceCopy?, string>? notice = null)
     {
         _credentialBusy = true;
-        Funding.CredentialChanged(_credential.SessionState, true);
+        UpdateFundingCredential(true);
         Raise(nameof(CredentialControlsEnabled));
         try
         {
@@ -748,7 +797,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         finally
         {
             _credentialBusy = false;
-            Funding.CredentialChanged(_credential.SessionState, false);
+            UpdateFundingCredential(false);
             Raise(nameof(CredentialControlsEnabled));
         }
 
@@ -794,6 +843,9 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         Raise(nameof(HasCredentialAction));
         Raise(nameof(ShowCredentialSignIn));
         Raise(nameof(ShowCredentialOtherAction));
+        Raise(nameof(HasBalanceAction));
+        Raise(nameof(HasBalanceActionPreamble));
+        Raise(nameof(ShowsCredentialShortcut));
         Raise(nameof(ShowAccountBalance));
         Raise(nameof(CredentialControlsEnabled));
     }
@@ -960,7 +1012,11 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
     /// and that is unreported -- never a stale figure kept on screen, and
     /// never a claim that the account is empty.
     /// </remarks>
-    public async Task LoadBalanceAsync()
+    /// <param name="fresh">
+    /// Past the daemon's cache: after a spending switch, whose key the
+    /// balance is read with (AppModel.swift:1093, <c>fresh: true</c>).
+    /// </param>
+    public async Task LoadBalanceAsync(bool fresh = false)
     {
         if (_copy is null)
         {
@@ -970,7 +1026,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         try
         {
             DaemonResponse response = await _host
-                .CallAsync(DaemonProtocol.Methods.NearAiBalance)
+                .CallAsync(DaemonProtocol.Methods.NearAiBalance, NearAiBalanceSurface.ReadParams(fresh))
                 .ConfigureAwait(true);
 
             _balance = response.IsError || response.Result is null
@@ -1009,6 +1065,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
         Raise(nameof(BalanceActionPreamble));
         Raise(nameof(HasBalanceActionPreamble));
         Raise(nameof(HasBalanceAction));
+        Raise(nameof(ShowsCredentialShortcut));
     }
 
     private const int CredentialPollLimit = 150;
@@ -1257,6 +1314,7 @@ public sealed class PrivateInferenceViewModel : INotifyPropertyChanged
     {
         Raise(nameof(Enabled));
         Raise(nameof(StateText));
+        Raise(nameof(Heading));
         Raise(nameof(ServingText));
         Raise(nameof(HasServingText));
         Raise(nameof(IsWorking));

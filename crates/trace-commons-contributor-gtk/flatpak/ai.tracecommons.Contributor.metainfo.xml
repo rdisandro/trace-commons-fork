@@ -18,7 +18,7 @@
 <component type="desktop-application">
   <id>ai.tracecommons.Contributor</id>
 
-  <name>Near.ai</name>
+  <name>Near AI Gateway</name>
   <summary>Review and contribute your coding traces</summary>
 
   <metadata_license>CC0-1.0</metadata_license>
@@ -26,8 +26,8 @@
 
   <description>
     <p>
-      Near.ai contributes the traces you have with coding agents to Trace
-      Commons, an open corpus, with your explicit consent for each one. Nothing leaves your
+      Near AI Gateway contributes the traces you have with coding agents
+      to an open corpus, with your explicit consent for each one. Nothing leaves your
       machine until you have seen exactly what it contains.
     </p>
     <p>
@@ -48,7 +48,7 @@
   <url type="bugtracker">https://github.com/TraceCommons/trace-commons/issues</url>
 
   <developer id="ai.tracecommons">
-    <name>Trace Commons</name>
+    <name>NEAR AI</name>
   </developer>
 
   <content_rating type="oars-1.1"/>
@@ -62,6 +62,140 @@
   </provides>
 
   <releases>
+    <release version="1.0.32" date="2026-12-07">
+      <description>
+        <p>Maintenance release for Linux: the version number follows the macOS app.</p>
+      </description>
+    </release>
+    <release version="1.0.19" date="2026-11-23">
+      <description>
+        <p>Maintenance release for Linux: the version number follows the macOS app.</p>
+      </description>
+    </release>
+    <release version="1.0.18" date="2026-11-23">
+      <description>
+        <p>Maintenance release with no changes on Linux.</p>
+      </description>
+    </release>
+    <release version="1.0.17" date="2026-11-22">
+      <description>
+        <p>Maintenance release with no changes on Linux.</p>
+      </description>
+    </release>
+    <release version="1.0.16" date="2026-11-22">
+      <description>
+        <p>Red Team SandBox on Windows; Red Team on macOS updated to rts 0.1.7. No changes on Linux.</p>
+      </description>
+    </release>
+    <release version="1.0.15" date="2026-11-21">
+      <description>
+        <p>Maintenance release with no changes on Linux.</p>
+      </description>
+    </release>
+    <release version="1.0.14" date="2026-11-21">
+      <description>
+        <p>Maintenance release with no changes on Linux.</p>
+      </description>
+    </release>
+    <release version="1.0.13" date="2026-11-21">
+      <description>
+        <p>Animations slow down while the window is in the background, and the map and first-run screen use less CPU on slower machines.</p>
+      </description>
+    </release>
+    <release version="1.0.12" date="2026-11-20">
+      <description>
+        <p>Gateway for macOS adds Red Team SandBox: sandboxed security sessions in a microVM on your Mac, using attested NEAR AI private inference.</p>
+      </description>
+    </release>
+    <!--
+      DRAFT, NOT APPROVED. Proposed note for the first Linux release since
+      0.23.0. The owner approves release-note text; until then it stays in
+      this comment and nothing ships it. 1.0.10 is already tagged, so this
+      cannot go into that entry: the version-bump commit for the release
+      that carries Linux adds a new release element at the top (the
+      validator pins the newest entry to the crate version), with this
+      paragraph as its description once approved, and deletes this comment.
+
+      <p>The Linux app now matches the Mac app. The main window has the
+      same three panes, with Home, a map of your traces and where they go,
+      and an inspector for the one you pick. First run takes you through
+      the same steps as on the Mac. A panel at the edge of the screen and
+      one under the top bar show what is happening at a glance on KDE
+      Plasma, Sway and Hyprland, and on GNOME with its Shell extension.
+      The app uses the NEAR AI mark, reads well in dark mode, follows the
+      terminal you pick, and uses the contributor service when it is
+      installed outside the sandbox.</p>
+    -->
+    <release version="1.0.11" date="2026-11-19">
+      <description>
+        <p>Gateway for macOS can resume setup with an already connected NEAR AI account.</p>
+      </description>
+    </release>
+    <release version="1.0.10" date="2026-11-18">
+      <description>
+        <p>Fixed a launch error when opening a managed Codex session without choosing a folder.</p>
+      </description>
+    </release>
+    <release version="1.0.9" date="2026-11-17">
+      <description>
+        <p>Private AI now accepts images when the selected model supports them, while keeping text-only models from receiving images.</p>
+      </description>
+    </release>
+    <release version="1.0.8" date="2026-11-13">
+      <description>
+        <p>A trace too long for the privacy scan now says so and how far over the limit it is, instead of waiting as if the scan were down. Text the scan cannot read no longer holds a trace as a scan outage.</p>
+      </description>
+    </release>
+    <release version="1.0.7" date="2026-11-12">
+      <description>
+        <p>Quitting now asks first only when it would stop compute or Private AI, and says why in one sentence. Traces you approved stay approved while the privacy check is unavailable, and review picks up sooner once it answers again.</p>
+      </description>
+    </release>
+    <release version="1.0.6" date="2026-11-12">
+      <description>
+        <p>Turning on automatic contribution for a folder now shows that it took before the offer closes, and when the privacy check cannot review traces the app says it is waiting on the privacy scan instead of blaming the upload server. Status messages are shorter.</p>
+      </description>
+    </release>
+    <release version="1.0.5" date="2026-11-12">
+      <description>
+        <p>Signing in again after closing the browser tab now starts a fresh sign-in instead of waiting for the first to time out, and the upload-outage message says uploads retry on their own and nothing needs doing.</p>
+      </description>
+    </release>
+    <release version="1.0.4" date="2026-11-11">
+      <description>
+        <p>Brings saved Claude Code, Codex and OpenCode accounts back on macOS, in Settings, Saved accounts: add, launch with, rename, reconnect, verify and remove them.</p>
+      </description>
+    </release>
+    <release version="1.0.3" date="2026-11-11">
+      <description>
+        <p>Lets traces waiting on this computer upload again: a trace no longer shows as unable to be sent because no model call went through Private AI, an upload over the daily allowance waits and retries when it resets, and a privacy check that fails because the service is briefly down is tried again.</p>
+      </description>
+    </release>
+    <release version="1.0.2" date="2026-11-11">
+      <description>
+        <p>Lowers the macOS app's CPU use while idle, which was redrawing the menu bar and app menu on every status update.</p>
+      </description>
+    </release>
+    <release version="1.0.1" date="2026-11-11">
+      <description>
+        <p>Fixes signing in to Private AI from Safari on macOS, where choosing a login showed "Not accepted."</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-11-09">
+      <description>
+        <p>Version 1.0. On macOS, first run asks you to read the Terms of Service before signing in, and About has a Copy button for the version.</p>
+      </description>
+    </release>
+    <release version="0.24.15" date="2026-11-09">
+      <description>
+        <p>Fixes the Open Settings button on the macOS Home screen, which now opens the Settings window.</p>
+      </description>
+    </release>
+    <release version="0.24.14" date="2026-11-09">
+      <description>
+        <p>Updates the bundled SQLite to fix a write-ahead-log advisory, and requires accepting the Terms of Service in the macOS first-run Welcome.</p>
+      </description>
+    </release>
     <release version="0.24.13" date="2026-11-07">
       <description>
         <p>Home's getting-started card and the Private AI tab's guide shrink in a small window and can be closed, and Home's stat cards no longer draw background icons.</p>
@@ -254,7 +388,7 @@
     </release>
     <release version="0.13.0" date="2026-10-11">
       <description>
-        <p>The app is now called Near.ai. Trace Commons remains the name of the commons your traces are contributed to. Folder modes have one set of names in every app: Ask me, Automatic and Never. Traces waiting on a busy privacy check show as waiting, the app shows where its inference requests are routed, and uploads the server rate-limits stay queued and are retried at a steady pace.</p>
+        <p>The app is now called Near.ai. Folder modes have one set of names in every app: Ask me, Automatic and Never. Traces waiting on a busy privacy check show as waiting, the app shows where its inference requests are routed, and uploads the server rate-limits stay queued and are retried at a steady pace.</p>
       </description>
     </release>
     <release version="0.12.6" date="2026-09-15">

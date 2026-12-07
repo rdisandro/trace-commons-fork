@@ -119,7 +119,8 @@ final class DesignRulings20261022Tests: XCTestCase {
         let panel = try Self.panel()
         let graph = try Self.section("    private var graph: some View {", in: panel)
         XCTAssertTrue(graph.contains("GlassBarGraph(\n                MenuPanelData.bars(buckets, words: MonitorShellWords.graphWords),"))
-        XCTAssertTrue(graph.contains("scaleFloor: 5, compact: true, paused: model.status.paused, hovered: $hovered)"))
+        // Greys while watching is paused or new terms are owed (terms spec, section 5).
+        XCTAssertTrue(graph.contains("scaleFloor: 5, compact: true, paused: model.status.paused || model.status.termsHold,\n                hovered: $hovered)"))
         XCTAssertTrue(graph.contains(".frame(height: EdgeRailGraph.height)"))
         XCTAssertTrue(graph.contains("let shared = store.sharedCount.map { shown?.shared ?? $0 }"))
         XCTAssertFalse(panel.contains("GlassDayGraph("), "the popover's own graph is back")
@@ -168,10 +169,11 @@ final class DesignRulings20261022Tests: XCTestCase {
     /// Home's peek is gone; Private AI comes first, with its shield, then
     /// Traces with four nodes in a T. The app's tile is the blue N mark.
     func test_theRailHasPrivateAIAndTraces() throws {
-        XCTAssertEqual(EdgeRailPeek.allCases, [.privateAI, .traces])
+        XCTAssertEqual(EdgeRailPeek.shown(chat: false), [.privateAI, .traces, .insights])
         XCTAssertEqual(EdgeRailState().peek, .privateAI)
         XCTAssertEqual(EdgeRailPeek.privateAI.icon, .symbol("shield"))
         XCTAssertEqual(EdgeRailPeek.traces.icon, .traceNodes)
+        XCTAssertEqual(EdgeRailPeek.insights.icon, .symbol("chart.bar"))
         let rail = try Self.rail()
         XCTAssertTrue(rail.contains("GlassNearMark()\n                    .frame(width: Self.markSide, height: Self.markSide)"))
         XCTAssertFalse(rail.contains("NSApp.applicationIconImage"), "the app icon is back on the rail")

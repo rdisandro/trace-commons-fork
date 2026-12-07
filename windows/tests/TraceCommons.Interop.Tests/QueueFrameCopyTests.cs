@@ -19,8 +19,9 @@ public class HealthCopyTests
         var health = Assert.IsType<HealthCopy>(HealthCopy.ForLabel("opencode-export-version-unsupported"));
         Assert.Equal(shared.OpenCodeVersionTitle, health.Title);
         Assert.Equal(shared.OpenCodeVersionDetail, health.Detail);
-        Assert.Contains("OpenCode 1.19.0 databases", health.Detail);
-        Assert.Contains("sessions from 1.18.29 or 1.19.0", health.Detail);
+        Assert.Contains("OpenCode 1.14.28 to 1.14.29, 1.18.0 to 1.18.35 and 1.19.0 to 1.19.5", health.Detail);
+        Assert.DoesNotContain("session", health.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("database", health.Detail);
         Assert.Null(health.ActionLabel);
     }
 
@@ -32,7 +33,6 @@ public class HealthCopyTests
         "not-logged-in",
         "pii-filter-unavailable",
         "privacy-filter-canary-failed",
-        "near-ai-notice-not-acknowledged",
         "claim-mint-failed",
         "ingest-unreachable",
         "queue-full",
@@ -48,13 +48,32 @@ public class HealthCopyTests
 
     [Theory]
     [MemberData(nameof(EveryLabel))]
-    public void EveryLabelRendersSomething(string label)
+    public void EveryLabelHasTheApprovedTitleAndDetailPresence(string label)
     {
+        // Banners name the condition and may stop at the title (#2113).
+        // The consent prompt and full-queue recovery still need their detail.
+        (string title, bool hasDetail) = label switch
+        {
+            "not-logged-in" => ("Not connected.", false),
+            "pii-filter-unavailable" => ("Waiting on the privacy scan.", false),
+            "privacy-filter-canary-failed" => ("Privacy scan failed its self-test.", false),
+            "claim-mint-failed" or "ingest-unreachable" => ("Can't reach the upload server.", false),
+            "queue-full" => ("Near AI Gateway has stopped queuing new traces", true),
+            "a-label-nobody-has-written-yet" => ("Contributions on hold.", false),
+            _ => throw new ArgumentOutOfRangeException(nameof(label), label, "Add the approved banner expectation."),
+        };
         HealthCopy? copy = HealthCopy.ForLabel(label);
 
         Assert.NotNull(copy);
-        Assert.NotEmpty(copy!.Title);
-        Assert.NotEmpty(copy.Detail);
+        Assert.Equal(title, copy!.Title);
+        if (hasDetail)
+        {
+            Assert.NotEmpty(copy.Detail);
+        }
+        else
+        {
+            Assert.Empty(copy.Detail);
+        }
     }
 
     /// <summary>
@@ -90,31 +109,6 @@ public class HealthCopyTests
     }
 
     /// <summary>
-    /// The design's second copy rule: always state the data consequence.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(EveryLabel))]
-    public void EverySentenceStatesWhatHappenedToTheData(string label)
-    {
-        HealthCopy copy = HealthCopy.ForLabel(label)!;
-        string text = (copy.Title + " " + copy.Detail).ToLowerInvariant();
-
-        string[] consequences =
-        {
-            "nothing has been lost",
-            "queue is safe",
-            "rather than going out unscanned",
-            "nothing is being sent",
-            "nothing has gone out",
-            "contributions resume",
-            "goes out tomorrow",
-            "stopped queuing",
-        };
-
-        Assert.Contains(consequences, c => text.Contains(c, StringComparison.Ordinal));
-    }
-
-    /// <summary>
     /// Only conditions with a contributor recovery step get an action. Every other
     /// condition clears on its own, and a button that cannot change what it
     /// sits beside is a button that teaches people not to trust buttons.
@@ -133,9 +127,6 @@ public class HealthCopyTests
             case "not-logged-in":
                 Assert.Equal("Reconnect", action);
                 break;
-            case "near-ai-notice-not-acknowledged":
-                Assert.Equal("Review and confirm", action);
-                break;
             default:
                 Assert.Null(action);
                 break;
@@ -150,19 +141,9 @@ public class HealthCopyTests
     [Fact]
     public void TheQuotedBannersAreTranscribedNotParaphrased()
     {
-        HealthCopy nearAi = HealthCopy.ForLabel("near-ai-notice-not-acknowledged")!;
-        Assert.Equal("One thing to confirm.", nearAi.Title);
-        Assert.Equal(
-            "You chose the extra privacy scan, which sends message text to NEAR AI. "
-            + "Confirm you're OK with that and contributions resume.",
-            nearAi.Detail);
-
         HealthCopy notConnected = HealthCopy.ForLabel("not-logged-in")!;
         Assert.Equal("Not connected.", notConnected.Title);
-        Assert.Equal(
-            "Traces are being queued, but nothing can be sent until you reconnect. "
-            + "Nothing has been lost.",
-            notConnected.Detail);
+        Assert.Equal("", notConnected.Detail);
     }
 
     /// <summary>

@@ -519,7 +519,7 @@ final class HistoryParityTests: XCTestCase {
             "case .signIn: if let words { HistorySignInControl(words: words) }",
             "case .checkingAccount: if let words { Text(words.checkingAccount)",
             "Button(label) { Task { await model.signInToWithdraw() } }",
-            "model.canRestartNearAiBrowserSignIn",
+            "model.canRetryAccountSignIn",
             "if model.accountSigningIn { Text(words.completeSignIn)",
         ] {
             XCTAssertTrue(home.contains(needle), "HomeViews.swift lacks \(needle)")
@@ -696,6 +696,34 @@ final class HistoryParityTests: XCTestCase {
         XCTAssertFalse(labels.values.contains(where: \.isEmpty))
         XCTAssertTrue(Self.flat(try Self.text("Views/Monitor/HomeViews.swift")).contains(
             "HistoryFolders.folders( HistoryList.rows(rows, filter: shownFilter),"), "rows grouped by project")
+    }
+
+    /// Held rows do not say the held sentence each, so the page says it
+    /// once: the Privacy review card while the rollup counts something held,
+    /// and, while it does not (a failed rollup read is nil), one line under
+    /// the list when the list holds a held row. Never both, never without a
+    /// held row.
+    func test_theHeldSentenceIsSaidOnceWithoutTheRollup() throws {
+        let held = try Self.rows(["accepted", "quarantined"])
+        let none = try Self.rows(["accepted", "submitted"])
+        XCTAssertTrue(HistoryList.saysHeldSentenceUnderList(rollupQuarantined: nil, rows: held), "failed rollup read")
+        XCTAssertTrue(HistoryList.saysHeldSentenceUnderList(rollupQuarantined: 0, rows: held), "the rollup lags the list")
+        XCTAssertFalse(HistoryList.saysHeldSentenceUnderList(rollupQuarantined: 1, rows: held), "the card says it")
+        XCTAssertFalse(HistoryList.saysHeldSentenceUnderList(rollupQuarantined: nil, rows: none))
+        XCTAssertFalse(HistoryList.saysHeldSentenceUnderList(rollupQuarantined: nil, rows: nil))
+
+        // The page draws the core's sentence itself, under the list, and no
+        // row draws it.
+        let home = Self.flat(try Self.text("Views/Monitor/HomeViews.swift"))
+        for needle in [
+            "list heldSentence }",
+            "if HistoryList.saysHeldSentenceUnderList(rollupQuarantined: rollup?.quarantined, rows: store.history), "
+                + "!MonitorWords.heldExplanation.isEmpty { Text(MonitorWords.heldExplanation)",
+        ] {
+            XCTAssertTrue(home.contains(needle), "HomeViews.swift lacks \(needle)")
+        }
+        XCTAssertFalse(home.contains("row.status == \"quarantined\", !MonitorWords.heldExplanation.isEmpty"),
+                       "a held row repeats the held sentence")
     }
 
     /// The record by period, which Home's summary inspector drew until Ron's

@@ -280,16 +280,17 @@ fn release_apps_workflow_is_tag_driven_and_per_platform_runnable() {
     }
 }
 
-/// Native macOS is the lead client and the Windows, Linux and Tauri shells
-/// are frozen, so an `app-v*` tag push builds and publishes macOS alone.
-/// The other build jobs stay reachable from a workflow_dispatch, which never
-/// publishes. Each job's `if:` must therefore require a dispatch, not merely
-/// omit `push`: a later edit that adds `github.event_name == 'push' ||` back
-/// would quietly resume production Windows and Linux releases.
+/// An `app-v*` tag push builds and publishes macOS and the Windows MSIX
+/// (`windows-app`). The Windows zips (`windows`) and the Linux GTK app are
+/// not released on tags: they stay reachable from a workflow_dispatch, which
+/// never publishes them. Those jobs' `if:` must therefore require a
+/// dispatch, not merely omit `push`: a later edit that adds
+/// `github.event_name == 'push' ||` back would quietly resume their
+/// production releases.
 #[test]
-fn a_tag_push_releases_macos_only() {
+fn a_tag_push_releases_macos_and_the_windows_msix_only() {
     let apps = executable_text(&read(".github/workflows/release-apps.yml"));
-    for job in ["  windows:", "  windows-app:", "  linux-flatpak:"] {
+    for job in ["  windows:", "  linux-flatpak:"] {
         let start = apps
             .find(&format!("\n{job}\n"))
             .unwrap_or_else(|| panic!("missing job {job}"));
@@ -311,16 +312,22 @@ fn a_tag_push_releases_macos_only() {
         );
     }
 
-    let start = apps.find("\n  macos:\n").expect("missing job macos");
-    let body = &apps[start + 1..];
-    let if_at = body.find("    if:").expect("macos has no if:");
-    let runs_on = body[if_at..]
-        .find("runs-on:")
-        .expect("macos has no runs-on:");
-    assert!(
-        body[if_at..if_at + runs_on].contains("github.event_name == 'push'"),
-        "the macOS job must still build on a tag push"
-    );
+    for job in ["macos", "windows-app"] {
+        let start = apps
+            .find(&format!("\n  {job}:\n"))
+            .unwrap_or_else(|| panic!("missing job {job}"));
+        let body = &apps[start + 1..];
+        let if_at = body
+            .find("    if:")
+            .unwrap_or_else(|| panic!("{job} has no if:"));
+        let runs_on = body[if_at..]
+            .find("runs-on:")
+            .unwrap_or_else(|| panic!("{job} has no runs-on:"));
+        assert!(
+            body[if_at..if_at + runs_on].contains("github.event_name == 'push' ||"),
+            "the {job} job must build on a tag push"
+        );
+    }
 }
 
 #[test]
@@ -349,16 +356,17 @@ fn release_tags_are_checked_against_the_versions_the_binaries_report() {
         contributor.contains("PACKAGE_VERSION") && contributor.contains("TAG_VERSION"),
         "the contributor release must refuse a tag/package version mismatch"
     );
-    for required in [
-        "HOMEBREW_TAP_TOKEN",
-        "WINGET_PKGS_TOKEN",
-        "TRACE_COMMONS_UPDATE_PUBLIC_KEY_HEX",
-    ] {
-        assert!(
-            contributor.contains("missing configuration") && contributor.contains(required),
-            "the contributor release must fail before building when {required} is absent"
-        );
-    }
+    assert!(
+        contributor.contains("missing configuration")
+            && contributor.contains("TRACE_COMMONS_UPDATE_PUBLIC_KEY_HEX"),
+        "the contributor release must fail before building when \
+         TRACE_COMMONS_UPDATE_PUBLIC_KEY_HEX is absent"
+    );
+    assert!(
+        !executable_text(&contributor).contains("WINGET_PKGS_TOKEN"),
+        "the contributor release must not require WINGET_PKGS_TOKEN; winget \
+         is submitted by hand"
+    );
     assert!(
         contributor.contains("needs: release-config"),
         "the signed contributor build must wait for release configuration preflight"
@@ -366,10 +374,9 @@ fn release_tags_are_checked_against_the_versions_the_binaries_report() {
 }
 
 /// release-apps.yml gained the same pre-flight release-contributor.yml has
-/// had since it was written, but with its OWN credential list. Before it, a
-/// missing HOMEBREW_TAP_TOKEN first surfaced at the cask bump inside
-/// `publish` -- after a notarized DMG, a signed MSIX and two GCS buckets had
-/// already moved.
+/// had since it was written, but with its OWN credential list, so a missing
+/// credential fails the run before a notarized DMG, a signed MSIX and two GCS
+/// buckets have already moved.
 ///
 /// The list is not release-contributor's: this workflow never reads
 /// WINGET_PKGS_TOKEN, and its update manifests fetch their signing key from
@@ -401,7 +408,6 @@ fn the_app_release_checks_its_own_credentials_before_it_signs_anything() {
         "SPARKLE_PUBLIC_ED_KEY",
         "GCP_WIF_PROVIDER",
         "GCP_FLATPAK_PUBLISHER_SA",
-        "HOMEBREW_TAP_TOKEN",
     ] {
         // Twice at minimum: once in the pre-flight's env block, once where it
         // is spent. A name that appears only at the point of use is a
@@ -422,19 +428,42 @@ fn the_app_release_checks_its_own_credentials_before_it_signs_anything() {
         );
     }
 
-    // A tag push builds macOS only, so the Azure Trusted Signing values the
-    // dispatch-only Windows jobs spend must not be required by the tag-push
-    // pre-flight: demanding them would fail a macOS release over
-    // configuration nothing it runs consumes.
+    // A tag push builds the Windows MSIX, which signs with Azure Trusted
+    // Signing, so the pre-flight checks all six AZURE_SIGNING_* values
+    // before macOS or Windows signs anything.
     let config_start = apps_code
         .find("  release-config:")
         .expect("release-apps.yml must have a release-config job");
     let config_job = &apps_code[config_start..];
     let config_job = &config_job[..config_job.find("\n  version:").unwrap_or(config_job.len())];
+    for name in [
+        "AZURE_SIGNING_CLIENT_ID",
+        "AZURE_SIGNING_TENANT_ID",
+        "AZURE_SIGNING_SUBSCRIPTION_ID",
+        "AZURE_SIGNING_ENDPOINT",
+        "AZURE_SIGNING_ACCOUNT",
+        "AZURE_SIGNING_PROFILE",
+    ] {
+        assert!(
+            config_job.matches(name).count() >= 2,
+            "release-config must check {name}: a tag push signs the Windows \
+             MSIX with it"
+        );
+    }
+    // Publishing dispatches use the release credentials. A main dispatch
+    // publishes only Windows, and a tag dispatch must match the version.
     assert!(
-        !config_job.contains("AZURE_SIGNING_"),
-        "release-config must not require AZURE_SIGNING_* -- a tag push no \
-         longer builds the Windows jobs that spend them"
+        config_job.contains("if: github.event_name == 'push' || inputs.publish_windows_app"),
+        "the credential pre-flight must also run for a publishing dispatch"
+    );
+    assert!(
+        config_job
+            .contains(r#"if [ "$REF" = "refs/heads/main" ] && [ "$PLATFORM" = windows ]; then"#),
+        "a main branch dispatch may publish only with platform=windows"
+    );
+    assert!(
+        config_job.contains(r#""$REF" = "refs/tags/app-v$INPUT_VERSION""#),
+        "a tag dispatch must run on the matching app-v<version> tag"
     );
 
     // The AZURE_SIGNING_* values are environment variables on `release`, so a
@@ -660,6 +689,53 @@ fn windows_signing_is_timestamped() {
     assert_windows_signing_is_hardened(".github/workflows/release-contributor.yml", &contributor);
 }
 
+/// W25-D2 (a): a Windows build proves the app reaches the Credential Manager
+/// before it ships, as the Mac's launch check proves the signed app reaches
+/// its keychain. The release job runs the verifier on the signed publish tree
+/// after the signatures are checked and before anything is packaged; the
+/// client CI job runs it on every Windows app change. Comments stripped, so a
+/// step that was commented out does not count.
+#[test]
+fn the_windows_app_reaches_the_credential_manager_before_it_ships() {
+    const VERIFIER: &str = "scripts/windows/verify-credential-store.ps1";
+    let apps = executable_text(&read(".github/workflows/release-apps.yml"));
+    let windows_job = &apps[apps
+        .find("\n  windows:\n")
+        .expect("release-apps.yml has a windows job")..];
+    let at = |needle: &str| {
+        windows_job
+            .find(needle)
+            .unwrap_or_else(|| panic!("release-apps.yml windows job is missing `{needle}`"))
+    };
+    let check = at(VERIFIER);
+    assert!(
+        at("- name: Verify the app signatures") < check,
+        "the credential-store check must run on the signed app"
+    );
+    assert!(
+        check < at("- name: Package the app"),
+        "the credential-store check must pass before the app is packaged"
+    );
+    assert!(
+        windows_job[check..].contains("app-publish/TraceCommons.exe"),
+        "the release check must launch the shipped publish tree's app"
+    );
+
+    let clients = executable_text(&read(".github/workflows/clients.yml"));
+    assert!(
+        clients.contains(&format!("../{VERIFIER}")),
+        "clients.yml must run the credential-store check on the Windows app"
+    );
+    assert!(
+        clients.contains("'credential_store_self_check::' --ignored"),
+        "clients.yml must run the FFI self-check against the real Credential Manager"
+    );
+
+    let verifier = read(VERIFIER);
+    assert!(verifier.contains("TRACE_COMMONS_CREDENTIAL_STORE_CHECK_OUT"));
+    assert!(verifier.contains("StartsWith('reachable')"));
+}
+
 fn assert_windows_signing_is_hardened(label: &str, text: &str) {
     // Microsoft's dlib driven by signtool, NOT the marketplace action -- so the
     // client can be verified by content before it runs in a job that holds
@@ -829,11 +905,48 @@ fn flatpak_manifest_has_its_vendored_sources_enabled() {
         !manifest.contains("--filesystem=home"),
         "a blanket home grant defeats the point of shipping this confined"
     );
+    // The third grant is the host link's runtime directory (host-daemon
+    // mode, docs/superpowers/specs/2026-11-17-linux-flatpak-host-daemon-design.md):
+    // one socket and one lock file, never the host state directory that
+    // holds the device key.
+    assert!(
+        manifest.contains("--filesystem=xdg-run/trace-commons:create"),
+        "the window reaches the host daemon through the host link's runtime \
+         directory and nothing wider"
+    );
+    assert!(
+        !manifest.contains("--filesystem=xdg-config"),
+        "the host state directory holds the device key; the sandbox must not \
+         be granted it to reach the daemon socket"
+    );
     assert_eq!(
         manifest.matches("--filesystem=").count(),
-        2,
-        "the two read-only session roots must be the ONLY filesystem grants; \
-         a third would widen what a transcript-reading app can reach"
+        3,
+        "the two read-only session roots and the host link's runtime \
+         directory must be the ONLY filesystem grants; another would widen \
+         what a transcript-reading app can reach"
+    );
+}
+
+#[test]
+fn flatpak_manifest_grants_network_to_the_in_sandbox_daemon() {
+    // The daemon runs inside the sandbox and talks to the Trace Commons
+    // server and NEAR AI; without --share=network it cannot enroll, upload
+    // or reach inference. Only the finish-args section is checked, so a
+    // comment mentioning the flag cannot satisfy this.
+    let manifest =
+        read("crates/trace-commons-contributor-gtk/flatpak/ai.tracecommons.Contributor.yml");
+    let finish_args: Vec<&str> = manifest
+        .lines()
+        .skip_while(|l| !l.starts_with("finish-args:"))
+        .skip(1)
+        .take_while(|l| l.starts_with(' ') || l.is_empty())
+        .map(str::trim)
+        .collect();
+    assert!(
+        finish_args.contains(&"- --share=network"),
+        "finish-args must include --share=network, or the in-sandbox daemon \
+         cannot reach the server or NEAR AI"
     );
 }
 
@@ -988,11 +1101,71 @@ fn macos_app_bundle_builds_and_lipos_both_architectures() {
          executable is universal, not just the dylib it links"
     );
 
+    // cargo stamps each per-target dylib with its own target/<triple>/...
+    // install name. Setting @rpath on the staged universal dylib before
+    // `swift build` links it ensures both slices record @rpath rather than
+    // leaving x86_64 pointing at the CI runner's build directory.
+    let set_staged_id = script
+        .find("install_name_tool -id \"@rpath/$DYLIB_NAME\" \"$STAGING_DIR/$DYLIB_NAME\"")
+        .expect("make-app-bundle.sh must set @rpath install name on the staged universal dylib");
+    let swift_build = script
+        .find("swift build --configuration")
+        .expect("make-app-bundle.sh must invoke swift build");
+    assert!(
+        set_staged_id < swift_build,
+        "staged universal dylib install name must be set to @rpath BEFORE swift build links it"
+    );
+    assert!(
+        !script.contains("DYLIB_PATHS[0]"),
+        "make-app-bundle.sh must never inspect only DYLIB_PATHS[0] when rewriting install names"
+    );
+    assert!(
+        script.contains("otool -arch \"$arch\" -L"),
+        "make-app-bundle.sh must verify dynamic library paths on every architecture slice"
+    );
+
     let workflow = read(".github/workflows/release-apps.yml");
     assert!(
-        workflow.contains("Near.ai-${SHORT_VERSION}.dmg") && !workflow.contains("-arm64.dmg"),
+        workflow.contains("Gateway-${SHORT_VERSION}.dmg") && !workflow.contains("-arm64.dmg"),
         "the DMG is universal now, so its filename must not carry an \
          architecture suffix"
+    );
+}
+
+/// The release DMG is named Gateway, file and volume (owner, 2026-11-11);
+/// the app inside keeps its bundle name. The appcast, `latest.json` and
+/// the release asset must all name the same file, or an update points at a
+/// download that does not exist.
+#[test]
+fn the_release_dmg_is_named_gateway() {
+    let workflow = executable_text(&read(".github/workflows/release-apps.yml"));
+    assert!(
+        !workflow.contains("Near.ai-"),
+        "release-apps.yml still names a Near.ai- DMG somewhere"
+    );
+    for needed in [
+        "OUT=\"Gateway-${SHORT_VERSION}.dmg\"",
+        "F=\"dist/macos-dmg/Gateway-$V.dmg\"",
+        "$BASE/Gateway-$V.dmg=",
+        "app-v$V/Gateway-$V.dmg\"",
+        "--dmg-path \"dist/macos-dmg/Gateway-$V.dmg\"",
+    ] {
+        assert!(
+            workflow.contains(needed),
+            "release-apps.yml must contain `{needed}`"
+        );
+    }
+    let production = read("macos/channels/production.env");
+    assert!(
+        production
+            .lines()
+            .any(|line| line == "TC_DMG_VOLUME_NAME=Gateway"),
+        "the production DMG's volume is named Gateway"
+    );
+    let dmg = read("macos/scripts/make-release-dmg.sh");
+    assert!(
+        dmg.contains("-volname \"$TC_DMG_VOLUME_NAME\""),
+        "make-release-dmg.sh must name the volume from TC_DMG_VOLUME_NAME"
     );
 }
 
@@ -1034,6 +1207,22 @@ fn flatpak_repo_is_gpg_signed_before_publication() {
         publish.contains("GPGKey="),
         "the .flatpakref must embed the public key, or the contributor's \
          first install has nothing to verify against"
+    );
+}
+
+/// GNOME Software shows the `.flatpakref`'s `Title=` when the app is
+/// installed from it, so it is the app's name, the one its windows use.
+#[test]
+fn flatpakref_title_is_the_app_name() {
+    let publish = read("scripts/flatpak/publish-repo.sh");
+    let titles: Vec<&str> = publish
+        .lines()
+        .filter_map(|l| l.strip_prefix("Title="))
+        .collect();
+    assert_eq!(
+        titles,
+        [trace_commons_contributor::brand::APP_NAME],
+        "the .flatpakref Title= must be the app's name"
     );
 }
 
@@ -1134,316 +1323,111 @@ fn executable_text(workflow: &str) -> String {
         .join("\n")
 }
 
-/// The tap bump must stay a pull request -- it is the audit trail, and the
-/// place the tap's own checks run -- and it must merge itself. Eleven bump
-/// pull requests accumulated unmerged back to 0.4.1 while the tap served
-/// cask 0.4.0 and formula 0.3.0, because merging was a human step the
-/// runbook never told anyone to take.
+/// No workflow publishes to a package manager. The Homebrew cask and formula
+/// bumps spent HOMEBREW_TAP_TOKEN and the winget bump spent WINGET_PKGS_TOKEN,
+/// cross-repository tokens that stopped authenticating and failed release
+/// runs after their assets were out (the tap step also skipped the update
+/// feed behind it). Both are now done by hand with the releaser's own login
+/// (docs/release-runbook.md), so no workflow may read those secrets or push
+/// to the tap or a winget-pkgs fork again.
 #[test]
-fn tap_bumps_go_through_a_pull_request() {
-    for file in [
-        ".github/workflows/release-apps.yml",
-        ".github/workflows/release-contributor.yml",
-    ] {
-        let workflow = read(file);
+fn no_workflow_publishes_to_a_package_manager() {
+    let dir = repo_root().join(".github/workflows");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).expect("read .github/workflows") {
+        let path = entry.expect("workflow entry").path();
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
+        if ext != "yml" && ext != "yaml" {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let exec = executable_text(&std::fs::read_to_string(&path).expect("read workflow"));
         assert!(
-            workflow.contains("homebrew-tap"),
-            "{file} must bump the tap"
+            !exec.contains("HOMEBREW_TAP_TOKEN"),
+            "{name} reads HOMEBREW_TAP_TOKEN; tap bumps are made by hand"
         );
-        // Still a pull request, not a direct push to the tap's default
-        // branch: the pull request is where the tap's own checks run.
         assert!(
-            workflow.contains("gh pr create"),
-            "{file} must open a pull request against the tap, not push to it"
+            !exec.contains("TraceCommons/homebrew-tap"),
+            "{name} reaches TraceCommons/homebrew-tap; tap bumps are made by hand"
         );
+        assert!(
+            !exec.contains("WINGET_PKGS_TOKEN"),
+            "{name} reads WINGET_PKGS_TOKEN; winget is submitted by hand"
+        );
+        assert!(
+            !exec.contains("winget-pkgs"),
+            "{name} reaches a winget-pkgs repository; winget is submitted by hand"
+        );
+        checked += 1;
     }
+    assert!(checked > 0, "no workflows found under {}", dir.display());
+    assert!(
+        !dir.join("tap-bump-staleness.yml").exists(),
+        "the tap-bump staleness check watched for bump pull requests no \
+         workflow opens any more"
+    );
 }
 
-/// The bump pull request is merged by the workflow, not by a human. The
-/// merge must use the non-bypassing form -- `--auto` waits for the tap's
-/// required checks and branch protection -- and must never pass `--admin`,
-/// which exists precisely to bypass them.
+/// No release workflow merges a pull request or passes `--admin`, which
+/// exists to bypass branch protection and required checks.
 #[test]
-fn tap_bumps_never_merge_themselves_ungated() {
-    // Automating this merge is wanted, but TraceCommons/homebrew-tap has
-    // `allow_auto_merge = false`, no branch protection on its default
-    // branch, and no CI workflows at all. `gh pr merge --auto` would fail
-    // outright there, and any fallback to a plain `--squash`/`--merge`
-    // would be an immediate ungated merge into what `brew upgrade` serves
-    // -- the direct push this step exists to avoid, wearing a pull request
-    // as a disguise. The merge may be automated once the tap has an audit
-    // check to gate on; until then this pins that it is not.
+fn release_workflows_never_merge_or_bypass_checks() {
     for file in [
         ".github/workflows/release-apps.yml",
         ".github/workflows/release-contributor.yml",
     ] {
-        let workflow = read(file);
-        let exec = executable_text(&workflow);
+        let exec = executable_text(&read(file));
         assert!(
             !exec.contains("gh pr merge"),
-            "{file} must not merge the bump pull request: the tap has no \
-             required check for an auto-merge to wait on, so any merge here \
-             is ungated"
+            "{file} must not merge a pull request"
         );
         assert!(
             !exec.contains("--admin"),
             "{file} must never pass --admin to gh"
         );
-        // The pointer is the whole mitigation while the merge is manual:
-        // eleven bumps went unmerged back to 0.4.1 because nothing surfaced
-        // them. It must reach the run summary, not just the log.
-        assert!(
-            workflow.contains("GITHUB_STEP_SUMMARY"),
-            "{file} must surface the open bump on the run summary so it is \
-             not forgotten the way 0.4.1 through 0.4.6 were"
-        );
     }
 }
 
-/// A deleted-and-re-cut tag re-runs these steps against branches that
-/// already exist. `git push -u origin "$BRANCH"` was rejected with
-/// "! [rejected] (fetch first)" on the app-v0.4.7 re-run, failing the whole
-/// publish job after every artifact had already published.
+/// With no workflow touching the tap, the runbook is the only thing that
+/// gets a release onto Homebrew. It must say which two files to bump, that
+/// every hash is checked against the published `.sha256`, and to merge.
 #[test]
-fn bump_branch_pushes_survive_a_re_run() {
-    for file in [
-        ".github/workflows/release-apps.yml",
-        ".github/workflows/release-contributor.yml",
-    ] {
-        let workflow = read(file);
-        let pushes: Vec<&str> = workflow
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("git push"))
-            .collect();
-        assert!(
-            !pushes.is_empty(),
-            "{file} must still push a bump branch somewhere"
-        );
-        for line in pushes {
-            assert!(
-                line.contains("--force"),
-                "{file}: `{line}` is rejected on a re-run against an existing \
-                 bump branch, which fails the release after its assets have \
-                 already published"
-            );
-        }
-        // Opening the pull request must tolerate one already existing for
-        // that head: `gh pr create` exits non-zero on a duplicate head.
-        assert!(
-            workflow.contains(
-                "gh pr list --repo TraceCommons/homebrew-tap --head \"$BRANCH\" \
-                 --state open --json url"
-            ) || workflow.contains("--head \"$BRANCH\" --state open --json url"),
-            "{file} must reuse an already-open bump pull request instead of \
-             erroring on a duplicate head"
-        );
-    }
-}
-
-/// The dangerous half of making the push forceful: a force-push carrying the
-/// *previous* run's checksum would publish a cask whose sha256 does not match
-/// the DMG, which reads to users as tampering. Verified by hand on
-/// app-v0.4.7 -- the re-run's DMG hashed to d60ce434... while the branch left
-/// behind by the first run still said 5234e018...
-///
-/// What makes that structurally impossible is that the bump branch is never
-/// fetched. Each step clones `--single-branch` (the tap's, or the winget
-/// fork's, default branch only) and rebuilds the branch from that plus a hash
-/// computed from this run's own artifact, so there is nothing of a previous
-/// attempt left to carry forward.
-#[test]
-fn force_pushed_bump_branches_cannot_carry_a_stale_checksum() {
-    for (file, step) in [
-        (
-            ".github/workflows/release-apps.yml",
-            "name: Open a cask bump",
-        ),
-        (
-            ".github/workflows/release-contributor.yml",
-            "name: Open a formula bump",
-        ),
-        (
-            ".github/workflows/release-contributor.yml",
-            "name: Generate and submit",
-        ),
-    ] {
-        let workflow = read(file);
-        let start = workflow
-            .find(step)
-            .unwrap_or_else(|| panic!("{file} must still contain `{step}`"));
-        let body = &workflow[start..];
-        let body = &body[..body.find("\n      - name:").unwrap_or(body.len())];
-        let body = executable_text(body);
-        assert!(
-            body.contains("--single-branch"),
-            "{file} / {step}: clone the default branch only. Fetching the \
-             bump branch is the only route by which a previous run's \
-             checksum could reach a force-push."
-        );
-        assert!(
-            !body.contains("git fetch") && !body.contains("git pull"),
-            "{file} / {step}: must not fetch the existing bump branch -- \
-             re-deriving the branch from the default branch is what \
-             guarantees the checksum came from this run"
-        );
-        // Re-running when the tap already carries this exact content must
-        // not die on `git commit` finding nothing to commit.
-        assert!(
-            body.contains("git diff --quiet") || body.contains("git diff --cached --quiet"),
-            "{file} / {step}: a re-run against an already-bumped tap must \
-             exit cleanly rather than failing on an empty commit"
-        );
-    }
-}
-
-/// Every hash written into the tap must be re-derived from an artifact this
-/// run produced, and proved to have landed in the file before anything is
-/// pushed. These assertions are what stop a future edit from "helpfully"
-/// reading a hash out of the existing bump branch.
-#[test]
-fn tap_bumps_prove_they_wrote_this_runs_checksum() {
-    let apps = executable_text(&read(".github/workflows/release-apps.yml"));
-    assert!(
-        apps.contains("SHA=\"$(awk '{print $1}' dist/macos-dmg/Near.ai-\"$V\".dmg.sha256)\""),
-        "the cask bump must read the checksum from this run's own DMG artifact"
-    );
-    assert!(
-        apps.contains("grep -qF \"$SHA\" Casks/trace-commons.rb"),
-        "the cask bump must assert the computed checksum actually landed in \
-         the cask before pushing, not merely that a substitution ran"
-    );
-    assert!(
-        apps.contains("grep -qF '/Near.ai-#{version}.dmg\"' Casks/trace-commons.rb")
-            && apps.contains("grep -qxF '  app \"Near.ai.app\"' Casks/trace-commons.rb"),
-        "the cask bump must refuse to push a cask whose url or app stanza \
-         still names the pre-rename TraceCommons files"
-    );
-
-    let contributor = executable_text(&read(".github/workflows/release-contributor.yml"));
-    assert!(
-        contributor.contains("ARM=\"$(awk '{print $1}' dist/aarch64-apple-darwin/")
-            && contributor.contains("X86=\"$(awk '{print $1}' dist/x86_64-apple-darwin/"),
-        "the formula bump must read both checksums from this run's own artifacts"
-    );
-    // The winget manifest hash is never passed in by hand: the generator
-    // downloads the published asset and hashes the bytes it got.
-    assert!(
-        contributor.contains("./scripts/winget/generate-manifests.sh \"$V\""),
-        "the winget manifest must be regenerated from the published asset on \
-         every run rather than reusing a branch's InstallerSha256"
-    );
-}
-
-/// `gh pr create --repo` selects the base repository but cannot infer a head
-/// branch from a different workflow checkout. Both real 0.2.x tag runs pushed
-/// their tap branches and then failed here with "use the --head flag". Pin the
-/// explicit branch so a package-manager follow-up cannot fail the release job
-/// after its assets have already been published.
-#[test]
-fn cross_repository_pull_requests_name_their_head_branches() {
-    let apps = read(".github/workflows/release-apps.yml");
-    assert!(
-        apps.contains("gh pr create --fill --repo TraceCommons/homebrew-tap --head \"$BRANCH\""),
-        "the app cask PR must explicitly name its pushed head branch"
-    );
-
-    let contributor = read(".github/workflows/release-contributor.yml");
-    assert!(
-        contributor
-            .contains("gh pr create --fill --repo TraceCommons/homebrew-tap --head \"$BRANCH\""),
-        "the contributor formula PR must explicitly name its pushed head branch"
-    );
-    assert!(
-        contributor.contains("FORK_OWNER=\"$(gh api user --jq .login)\""),
-        "the winget job must derive the owner of the token-scoped fork"
-    );
-    // The winget pull request is deliberately NOT opened by the workflow:
-    // no token we can issue is permitted to call `createPullRequest`
-    // against microsoft/winget-pkgs, and attempting it failed the whole
-    // release on contributor-v0.4.7 after every artifact had published.
-    // What must survive is the pointer to the branch the job pushed, since
-    // that is now the only route to the manifest reaching winget users.
-    assert!(
-        !contributor.contains("gh pr create --fill --repo microsoft/winget-pkgs"),
-        "the winget job must not try to open a pull request it has no token for"
-    );
-    assert!(
-        contributor.contains("${FORK_OWNER}:${BRANCH}"),
-        "the winget job must print a compare URL naming the fork-owned branch"
-    );
-    assert!(
-        contributor.contains("GITHUB_STEP_SUMMARY"),
-        "the winget compare URL must reach the run summary, not just the log"
-    );
-}
-
-/// The staleness backstop must exist, must be scheduled, and must stay out
-/// of anything that gates a release or a code pull request -- a previous
-/// release's unmerged bump failing *this* release's publish job is the
-/// failure shape the rest of this work removed.
-#[test]
-fn a_scheduled_job_watches_for_unmerged_tap_bumps() {
-    let staleness = read(".github/workflows/tap-bump-staleness.yml");
-    assert!(
-        staleness.contains("schedule:") && staleness.contains("cron:"),
-        "the staleness check must run on a schedule, not only on demand"
-    );
-    let triggers = staleness
-        .split("\njobs:")
-        .next()
-        .expect("the staleness workflow must have a jobs: block");
-    assert!(
-        !triggers.contains("\n  pull_request:") && !triggers.contains("\n  push:"),
-        "the staleness check must not run on pushes or pull requests: it \
-         would be constant noise for a condition that changes once per \
-         release, and a fork pull request cannot see HOMEBREW_TAP_TOKEN"
-    );
-    assert!(
-        staleness.contains("TraceCommons/homebrew-tap"),
-        "the staleness check must actually query the tap"
-    );
-    assert!(
-        staleness.contains("24 hours ago"),
-        "a bump opened by a release still in flight is not stale; the check \
-         needs an age floor"
-    );
-
-    for file in [
-        ".github/workflows/release-apps.yml",
-        ".github/workflows/release-contributor.yml",
-        ".github/workflows/ci.yml",
-        ".github/workflows/clients.yml",
-    ] {
-        // Checked against executable lines only: a comment pointing at the
-        // backstop is useful documentation and cannot create a dependency.
-        // What must not exist is a `needs:`, a `uses:`, or a call.
-        assert!(
-            !executable_text(&read(file)).contains("tap-bump-staleness"),
-            "{file} must not depend on the staleness check -- it must never \
-             be able to fail a release or a code pull request over a \
-             previous release's leftovers"
-        );
-    }
-}
-
-/// The runbook is the other half of the fix. It previously stopped at
-/// "opens a pull request" and never told anyone to merge it, which is the
-/// root cause of the nine stale pull requests.
-#[test]
-fn runbook_tells_the_releaser_to_merge_the_tap_bump() {
-    // Task 12 previously stopped at "opens a pull request" and never told
-    // anyone to merge it. That omission is why cask 0.4.1 through 0.4.6 sat
-    // unmerged while Homebrew served 0.4.0.
+fn runbook_tells_the_releaser_to_bump_the_tap_by_hand() {
     let runbook = read("docs/release-runbook.md");
+    for needed in [
+        "Casks/trace-commons.rb",
+        "Formula/trace-commons-contributor.rb",
+        ".sha256",
+        "merge",
+    ] {
+        assert!(
+            runbook.contains(needed),
+            "the runbook's manual tap bump must mention `{needed}`"
+        );
+    }
     assert!(
-        runbook.contains("merge"),
-        "the runbook must tell the releaser to merge the bump pull request"
+        !runbook.contains("tap-bump-staleness"),
+        "the runbook must not point at the removed staleness workflow"
     );
-    assert!(
-        runbook.contains("tap-bump-staleness"),
-        "the runbook must name the backstop that catches a bump nobody merged"
-    );
+}
+
+/// With no workflow submitting to winget, the runbook is the only route.
+/// It must name the generator, which hashes the published zip itself, and
+/// where the manifests go.
+#[test]
+fn runbook_tells_the_releaser_to_submit_winget_by_hand() {
+    let runbook = read("docs/release-runbook.md");
+    for needed in [
+        "scripts/winget/generate-manifests.sh",
+        "microsoft/winget-pkgs",
+    ] {
+        assert!(
+            runbook.contains(needed),
+            "the runbook's manual winget submission must mention `{needed}`"
+        );
+    }
 }
 
 #[test]
@@ -1532,34 +1516,6 @@ fn no_workflow_references_the_retired_macos_13_runner() {
     assert!(
         contributor.contains("x86_64-apple-darwin"),
         "the Intel macOS CLI target must still be built somewhere"
-    );
-}
-
-/// The formula-bump awk substitutes the two `sha256 "..."` lines by
-/// position, which silently swaps hashes onto the wrong architecture if the
-/// formula's blocks were ever reordered, and silently does nothing at all
-/// if the formula used the single-line `sha256 arm: "...", x86_64: "..."`
-/// form (the regex would never match, yet `git commit -am` still succeeds
-/// because the version sed alone changed a line). Both failure shapes must
-/// be caught: an explicit ordering assertion, and a post-substitution check
-/// that both computed hashes actually landed in the file.
-#[test]
-fn formula_bump_verifies_its_own_substitution() {
-    let workflow = read(".github/workflows/release-contributor.yml");
-    let bump_start = workflow
-        .find("name: Open a formula bump")
-        .expect("formula bump step must exist");
-    let bump_step = &workflow[bump_start..];
-    assert!(
-        bump_step.contains("a < i") || bump_step.contains("a<i"),
-        "the bump step must assert on_arm precedes on_intel before relying \
-         on positional hash substitution"
-    );
-    assert!(
-        bump_step.contains("grep -qF \"$ARM\"") && bump_step.contains("grep -qF \"$X86\""),
-        "the bump step must assert both computed hashes actually landed in \
-         the formula after substitution, or a non-matching regex form \
-         silently bumps the version while keeping the old checksums"
     );
 }
 
@@ -1923,6 +1879,24 @@ fn the_release_workflow_publishes_the_appcast() {
     );
 }
 
+/// Splits a job body into its steps: each starts at a `      - ` line. Text
+/// before the first step (the job header) belongs to no step. A comment
+/// written above a step is attached to the PREVIOUS step, since it precedes
+/// the step's `- ` line.
+fn job_steps(job: &str) -> Vec<String> {
+    let mut steps: Vec<String> = Vec::new();
+    for line in job.lines() {
+        if line.starts_with("      - ") {
+            steps.push(String::new());
+        }
+        if let Some(step) = steps.last_mut() {
+            step.push_str(line);
+            step.push('\n');
+        }
+    }
+    steps
+}
+
 /// Extracts the text of one top-level job block from a workflow file: from
 /// `\n  <name>:` up to (but not including) the next line matching `\n  <ident>:`
 /// at the same two-space indent, or end of file.
@@ -2053,7 +2027,7 @@ fn windows_msix_publish_name_matches_appinstaller_feed_name() {
         .find("gs://$env:BUCKET/windows/$env:PKG_NAME")
         .unwrap();
     let feed_upload_pos = publish_step
-        .find("gs://$env:BUCKET/windows/TraceCommons.appinstaller")
+        .find("gs://$env:BUCKET/windows/NearAIGateway.appinstaller")
         .expect("the publish step must also upload the feed");
     assert!(
         pkg_upload_pos < feed_upload_pos,
@@ -2093,22 +2067,24 @@ fn windows_msix_job_installs_and_verifies_before_publishing() {
         );
     }
 
-    // Publication must only happen on a push (tag release), never on a
-    // workflow_dispatch -- but the build/sign/install/verify steps above
-    // must run unconditionally so the whole path is provable without ever
-    // moving what an installed client actually pulls.
-    let publish_gcp_auth = job
-        .find("Authenticate to GCP")
-        .expect("the publish path must authenticate to GCP");
-    let auth_step = &job[publish_gcp_auth..];
-    let if_line = auth_step
-        .lines()
-        .find(|l| l.trim_start().starts_with("if:"))
-        .expect("the GCP auth step must be gated");
-    assert!(
-        if_line.contains("github.event_name == 'push'"),
-        "publication must be gated to push events only, found: {if_line}"
-    );
+    // Publication happens on a push (tag release), or on a dispatch that
+    // explicitly sets publish_windows_app and passes its ref and version
+    // checks. The build/sign/install/verify steps above run unconditionally so the whole
+    // path is provable without ever moving what an installed client pulls.
+    for step in ["Authenticate to GCP", "setup-gcloud", "name: Publish"] {
+        let at = job
+            .find(step)
+            .unwrap_or_else(|| panic!("the publish path must have {step}"));
+        let if_line = job[at..]
+            .lines()
+            .find(|l| l.trim_start().starts_with("if:"))
+            .unwrap_or_else(|| panic!("{step} must be gated"));
+        assert_eq!(
+            if_line.trim(),
+            "if: github.event_name == 'push' || inputs.publish_windows_app",
+            "{step} must publish only on a tag push or an explicit publishing dispatch"
+        );
+    }
 }
 
 #[test]
@@ -2122,7 +2098,10 @@ fn windows_msix_job_is_wired_into_the_release_job_gate_and_artifacts() {
     let publish_job = extract_job(&workflow, "publish");
 
     assert!(
-        publish_job.contains("needs: [version, macos, windows, windows-app, linux-flatpak]"),
+        publish_job
+            .lines()
+            .find(|line| line.trim_start().starts_with("needs:"))
+            .is_some_and(|line| line.contains("windows-app,")),
         "the publish job must depend on windows-app"
     );
     assert!(
@@ -2139,9 +2118,103 @@ fn windows_msix_job_is_wired_into_the_release_job_gate_and_artifacts() {
         "the publish job's release-notes step must branch on WINDOWS_APP_RESULT"
     );
     assert!(
-        publish_job.contains("TraceCommons.appinstaller"),
+        publish_job.contains("NearAIGateway.appinstaller"),
         "the release notes must point contributors at the .appinstaller feed"
     );
+}
+
+#[test]
+fn live_attestation_is_required_before_app_publication() {
+    let workflow = executable_text(&read(".github/workflows/release-apps.yml"));
+    let gate = extract_job(&workflow, "release-attestation");
+    assert!(gate.contains("open(\"Cargo.lock\", \"rb\")"));
+    assert!(gate.contains("ref: ${{ steps.rts.outputs.revision }}"));
+    assert!(gate.contains(r#"cp -R release-red-sandbox "$RUNNER_TEMP/release-red-sandbox""#));
+    assert!(gate.contains("working-directory: ${{ runner.temp }}/release-red-sandbox"));
+    // Gateway shows a trust prompt for a production build the policy does not
+    // list, so the blocking pass runs production and staging with every check
+    // but the pin. A broken verifier still fails the release here.
+    assert!(gate.contains(
+        "RTS_LIVE_NEAR_ENVIRONMENT=production RTS_LIVE_COMPOSE_POLICY=mr-config-only \\"
+    ));
+    assert!(
+        gate.contains(
+            "RTS_LIVE_NEAR_ENVIRONMENT=staging RTS_LIVE_COMPOSE_POLICY=mr-config-only \\"
+        )
+    );
+    assert!(!gate.contains("for environment in production staging"));
+    assert_eq!(
+        gate.matches("cargo test --locked --test live_attest -- --ignored --test-threads=1")
+            .count(),
+        3
+    );
+    // The pinned pass reports drift and never blocks, and it alone carries
+    // the feed keys.
+    let steps = job_steps(gate);
+    let pinned: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.contains("RTS_LIVE_COMPOSE_POLICY=pinned"))
+        .collect();
+    assert_eq!(pinned.len(), 1, "exactly one step runs the pinned policy");
+    assert!(pinned[0].contains("continue-on-error: true"));
+    assert!(pinned[0].contains("RTS_ATTESTATION_POLICY_PUBLIC_KEYS_HEX:"));
+    assert!(pinned[0].contains(
+        "7b528575c138cd711ed863eb59a7a95d78d79d222a8a962ddb25196ccc14db5c,\
+         39982511b3d64da04fbb22cbec7e6040ae5c844ec750a428e6528f221ffd4d17"
+    ));
+    for step in &steps {
+        if step.contains("RTS_LIVE_COMPOSE_POLICY=pinned") {
+            assert!(step.contains("continue-on-error: true"));
+        }
+        if step.contains("RTS_ATTESTATION_POLICY_PUBLIC_KEYS_HEX") {
+            assert!(step.contains("RTS_LIVE_COMPOSE_POLICY=pinned"));
+        }
+    }
+    assert!(pinned[0].contains("id: production-pin"));
+    assert!(
+        pinned[0].contains("timeout-minutes:"),
+        "continue-on-error does not cover the job timeout, so the step needs its own"
+    );
+    // The drift step loads the signed feed; no other step does.
+    let feed_on: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.contains("RTS_LIVE_POLICY_FEED"))
+        .collect();
+    assert_eq!(
+        feed_on.len(),
+        1,
+        "only the production-pin step loads the feed"
+    );
+    assert!(feed_on[0].contains("id: production-pin"));
+    assert!(feed_on[0].contains(r#"RTS_LIVE_POLICY_FEED: "on""#));
+    // The blocking path is never continue-on-error, nor is the job.
+    let blocking: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.contains("RTS_LIVE_COMPOSE_POLICY=mr-config-only"))
+        .collect();
+    assert_eq!(blocking.len(), 1, "one step runs the blocking pass");
+    assert!(!blocking[0].contains("continue-on-error"));
+    let header = gate.split("\n      - ").next().unwrap();
+    assert!(!header.contains("continue-on-error"));
+    let warning = steps
+        .iter()
+        .find(|step| step.contains("::warning::"))
+        .expect("a step warns about production pin drift");
+    assert!(warning.contains("if: steps.production-pin.outcome == 'failure'"));
+
+    // The GitHub Release supports partial platform success, so all platform
+    // results together still cannot stand in for successful attestation.
+    let publish = extract_job(&workflow, "publish");
+    assert!(publish.contains("needs.release-attestation.result == 'success' &&"));
+    // The MSIX and Flatpak jobs both contain a direct bucket publish step.
+    for platform in ["windows-app", "linux-flatpak"] {
+        let job = extract_job(&workflow, platform);
+        assert!(job.contains("needs: [version, release-config, release-attestation]"));
+    }
+
+    // The appcast and manifest require the gated GitHub Release to exist.
+    let updates = extract_job(&workflow, "publish-updates");
+    assert!(updates.contains("needs.publish.result == 'success' &&"));
 }
 
 #[test]
@@ -2188,12 +2261,29 @@ fn ci_packages_and_validates_the_windows_app_feed_identity() {
         project.contains("../../packaging/Package.appxmanifest"),
         "the WinUI project must use the canonical packaging manifest"
     );
+    // Owner decision 2026-11-19 (parity spec, "Windows floor"): support
+    // Windows 10 22H2 and Windows 11, and raise the app's floor from
+    // 10.0.17763.0 to 10.0.19041.0, the version its target framework names.
+    // The zip and the MSIX now share one floor.
     assert!(
-        project.contains("<TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>"),
-        "MSIX's 19041 floor must not narrow the default unpackaged build's support"
+        project.contains("<TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>"),
+        "the WinUI project's target framework must stay on the 19041 SDK"
+    );
+    assert!(
+        project.contains("<TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>"),
+        "the app's floor must be 10.0.19041.0, matching its target framework"
+    );
+    assert!(
+        !project.contains("10.0.17763.0"),
+        "no part of the WinUI project may keep the old 10.0.17763.0 floor"
     );
 
     let manifest = read("windows/packaging/Package.appxmanifest");
+    assert!(
+        manifest
+            .contains("<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\""),
+        "the MSIX floor must equal the app project's TargetPlatformMinVersion"
+    );
     assert!(
         manifest.contains("Name=\"Iqlusion.TraceCommons\""),
         "the canonical manifest must retain the established package identity"
@@ -2217,6 +2307,99 @@ fn ci_packages_and_validates_the_windows_app_feed_identity() {
             "the Windows release job must consistently use the canonical MSIX identity: {expected}"
         );
     }
+}
+
+/// The release notes are on the public Release page. They open with the
+/// app's name from core copy, and never with the commons' name or a former
+/// app name (owner rule: neither is user-visible). They opened with
+/// "Trace Commons contributor apps." until 2026-11-19.
+#[test]
+fn release_notes_open_with_the_app_name() {
+    let workflow = read(".github/workflows/release-apps.yml");
+    let publish_job = extract_job(&workflow, "publish");
+    let expected = format!("NOTES=\"{}.\"", trace_commons_contributor::brand::APP_NAME);
+    assert!(
+        publish_job.contains(&expected),
+        "the release notes must open with `{expected}`"
+    );
+    // Comments, URLs and backticked commands carry identifiers (bucket
+    // names, the cask, file names), not words a reader is meant to read.
+    let notes: String = publish_job
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(|line| !line.contains("http") && !line.contains('`'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in ["Trace Commons", "TraceCommons contributor", "Near.ai"]
+        .into_iter()
+        .chain(
+            trace_commons_contributor::brand::FORMER_APP_NAMES
+                .iter()
+                .copied(),
+        )
+    {
+        assert!(
+            !notes.contains(forbidden),
+            "the publish job's user-visible text must not say {forbidden}"
+        );
+    }
+}
+
+/// The `.appinstaller` feed writes `AutomaticBackgroundTask` in the 2017/2
+/// namespace. From #281 until 2026-11-20 it wrote it in the 2021 namespace,
+/// and Windows refused the whole feed: `Add-AppxPackage -AppInstallerFile`
+/// failed with 0x8008020C, "Element '{.../2021}AutomaticBackgroundTask' is
+/// unexpected ... Expecting: {.../2017/2}AutomaticBackgroundTask". The CI
+/// check pinned the same mistake, so both are held here.
+#[test]
+fn appinstaller_feed_writes_the_background_task_in_the_2017_namespace() {
+    let script = read("windows/scripts/make-appinstaller.ps1");
+    let code = executable_text(&script);
+    assert!(
+        code.contains("$writer.WriteStartElement('AutomaticBackgroundTask', $ns2017)"),
+        "make-appinstaller.ps1 must write AutomaticBackgroundTask in the 2017/2 namespace"
+    );
+    assert!(
+        !code.contains("appinstaller/2021"),
+        "make-appinstaller.ps1 writes nothing in the 2021 namespace; Windows \
+         rejects AutomaticBackgroundTask there"
+    );
+
+    let ci = read(".github/workflows/clients.yml");
+    assert!(
+        ci.contains("/a:AppInstaller/a:UpdateSettings/a:AutomaticBackgroundTask"),
+        "clients.yml must look for AutomaticBackgroundTask in the 2017/2 namespace"
+    );
+    assert!(
+        !ci.contains("a:UpdateSettings/s4:AutomaticBackgroundTask"),
+        "clients.yml must not require the 2021 namespace Windows rejects"
+    );
+}
+
+/// `make-msix.ps1` must run under Windows PowerShell 5.1 as well as 7. It
+/// used a three-argument `Join-Path`, which 5.1 rejects before building
+/// anything, and the only thing that ran it was the release job, under pwsh.
+/// clients.yml now runs it under both hosts; this keeps that step from
+/// losing either one.
+#[test]
+fn make_msix_runs_under_both_powershell_hosts_in_ci() {
+    let ci = read(".github/workflows/clients.yml");
+    let step_at = ci
+        .find("name: Build the MSIX with make-msix.ps1 under PowerShell 5.1 and 7")
+        .expect("clients.yml must run make-msix.ps1 under both PowerShell hosts");
+    let step = &ci[step_at..];
+    let step = &step[..step.find("\n      - ").unwrap_or(step.len())];
+    assert!(
+        step.contains("@('powershell', 'pwsh')"),
+        "the make-msix step must loop over Windows PowerShell 5.1 and PowerShell 7"
+    );
+    assert!(step.contains("windows/scripts/make-msix.ps1"));
+
+    let script = read("windows/scripts/make-msix.ps1");
+    assert!(
+        !script.contains("Join-Path $PSScriptRoot '..' '..'"),
+        "make-msix.ps1 must not use a three-argument Join-Path; 5.1 rejects it"
+    );
 }
 
 /// A Windows checkout has CRLF line endings -- `core.autocrlf` defaults to
@@ -2347,7 +2530,7 @@ fn the_flatpak_vendor_set_matches_the_gtk_lockfile() {
 /// a step can neither satisfy nor defeat it, and each pinned value is
 /// matched as a whole line rather than a substring.
 #[test]
-fn cargo_deny_jobs_pin_their_graphs_and_omit_bans() {
+fn cargo_deny_jobs_pin_their_graphs_and_enforce_bans_and_audit() {
     let workflow = executable_text(&read(".github/workflows/cargo-deny.yml"));
 
     let has_line = |job: &str, want: &str| job.lines().any(|line| line.trim() == want);
@@ -2365,8 +2548,8 @@ fn cargo_deny_jobs_pin_their_graphs_and_omit_bans() {
          feature list has to track every deployable feature and did not"
     );
     assert!(
-        has_line(all_features, "command-arguments: licenses sources"),
-        "cargo-deny-all-features must run licences and sources together, \
+        has_line(all_features, "command-arguments: licenses bans sources"),
+        "cargo-deny-all-features must run licences, bans and sources together, \
          loading the dependency graph once"
     );
 
@@ -2388,27 +2571,205 @@ fn cargo_deny_jobs_pin_their_graphs_and_omit_bans() {
         "cargo-deny-advisories must run the advisories check"
     );
 
-    // `check bans` must not run anywhere: deny.toml's [bans] section sets
-    // only `multiple-versions = "allow"` and configures no deny/skip list,
-    // so the check is a standing no-op today -- a job for it would be
-    // ceremony, not a gate. If deny.toml ever grows a real ban list, this
-    // assertion is the reminder to add the job back. Both spellings are
-    // checked: cargo-deny-action takes the checks through
-    // `command-arguments`, and its own README uses `command` for the same
-    // thing.
-    for (name, job) in [
-        ("cargo-deny-all-features", all_features),
-        ("cargo-deny-advisories", advisories),
+    let clients = extract_job(&workflow, "cargo-deny-clients");
+    assert!(
+        clients.contains("uses: EmbarkStudios/cargo-deny-action"),
+        "cargo-deny-clients must run cargo-deny-action"
+    );
+    assert!(
+        has_line(
+            clients,
+            "workspace: [crates/trace-commons-contributor-gtk, tauri-desktop]"
+        ),
+        "cargo-deny-clients must check both standalone client workspaces"
+    );
+    assert!(
+        has_line(
+            clients,
+            r#"checks: ["licenses bans sources", "advisories"]"#
+        ),
+        "cargo-deny-clients must run licenses, bans, sources, and advisories"
+    );
+
+    let audit = extract_job(&workflow, "cargo-audit");
+    for lockfile in [
+        "- Cargo.lock",
+        "- crates/trace-commons-contributor-gtk/Cargo.lock",
+        "- tauri-desktop/Cargo.lock",
     ] {
         assert!(
-            !job.lines().any(|line| {
-                let line = line.trim_start();
-                (line.starts_with("command-arguments:") || line.starts_with("command:"))
-                    && line.contains("bans")
-            }),
-            "{name} must not name `bans` -- deny.toml's [bans] section \
-             enforces nothing today, so running the check would only be \
-             ceremony"
+            has_line(audit, lockfile),
+            "cargo-audit matrix must cover {lockfile}"
         );
     }
+    assert!(
+        has_line(
+            audit,
+            r#"run: python3 scripts/ci/cargo-audit.py --file "$AUDIT_LOCKFILE""#
+        ),
+        "cargo-audit must run scripts/ci/cargo-audit.py via env binding"
+    );
+
+    let audit_script = read("scripts/ci/cargo-audit.py");
+    assert!(
+        audit_script.contains(r#"["cargo", "audit", "--deny", "warnings"]"#),
+        "scripts/ci/cargo-audit.py must deny all cargo-audit warnings (unmaintained, unsound, yanked)"
+    );
+}
+
+/// The Flatpak is built on the newest GNOME runtime Flathub supports, 51
+/// (owner, 2026-11-18: "Newest supported"; 48 is end-of-life on Flathub
+/// since 2026-03-24), and the release job installs exactly the runtime and
+/// SDK branch the manifest names: a job that installs another branch fails
+/// at `flatpak-builder` after the tag exists.
+#[test]
+fn flatpak_manifest_and_release_job_agree_on_gnome_51() {
+    let manifest =
+        read("crates/trace-commons-contributor-gtk/flatpak/ai.tracecommons.Contributor.yml");
+    assert!(
+        manifest
+            .contains("\nruntime: org.gnome.Platform\nruntime-version: '51'\nsdk: org.gnome.Sdk\n"),
+        "the manifest must build on org.gnome.Platform and org.gnome.Sdk 51"
+    );
+    let workflow = read(".github/workflows/release-apps.yml");
+    assert!(
+        workflow.contains("org.gnome.Platform//51 org.gnome.Sdk//51"),
+        "the linux-flatpak job must install the runtime and SDK the manifest names"
+    );
+    for stale in [
+        "org.gnome.Platform//46",
+        "org.gnome.Sdk//46",
+        "org.gnome.Platform//48",
+        "org.gnome.Sdk//48",
+    ] {
+        assert!(
+            !workflow.contains(stale),
+            "release-apps.yml still names {stale}"
+        );
+    }
+}
+
+/// The Windows feed is `NearAIGateway.appinstaller`. It replaced
+/// `TraceCommons.appinstaller` while no Windows installs existed, so the old
+/// name is no longer generated or uploaded (the object last written at 1.0.13
+/// stays in the bucket until someone removes it). The feed's AppInstaller@Uri
+/// must be its own address: App Installer re-reads the feed from that Uri.
+#[test]
+fn windows_feed_is_published_as_near_ai_gateway_only() {
+    const NEW_FEED: &str = "NearAIGateway.appinstaller";
+    const OLD_FEED: &str = "TraceCommons.appinstaller";
+    const FEED_BASE: &str = "https://storage.googleapis.com/tracecommons-flatpak/windows/";
+
+    // The generator takes the feed's file name and derives its own Uri from
+    // it, rather than carrying a literal name.
+    let script = executable_text(&read("windows/scripts/make-appinstaller.ps1"));
+    assert!(
+        script.contains("[string]$FeedName"),
+        "make-appinstaller.ps1 must take the feed's file name as -FeedName"
+    );
+    assert!(
+        script.contains("$selfUri = \"$base/$FeedName\""),
+        "make-appinstaller.ps1 must write AppInstaller@Uri from -FeedName, so \
+         the generated feed names itself"
+    );
+    assert!(
+        !script.contains(OLD_FEED) && !script.contains(NEW_FEED),
+        "make-appinstaller.ps1 must not hard-code a feed name"
+    );
+
+    let workflow = read(".github/workflows/release-apps.yml");
+    let job = extract_job(&workflow, "windows-app");
+    let job_code = executable_text(job);
+
+    // The feed is generated once, under the new name.
+    let feed_step_start = job
+        .find("Generate the appinstaller feed")
+        .expect("the feed-generation step must exist");
+    let feed_step_end = job[feed_step_start..]
+        .find("- uses:")
+        .map(|end| feed_step_start + end)
+        .unwrap_or(job.len());
+    let feed_step = executable_text(&job[feed_step_start..feed_step_end]);
+    assert_eq!(
+        feed_step.matches("make-appinstaller.ps1").count(),
+        1,
+        "the feed step must generate exactly one feed"
+    );
+    assert!(
+        feed_step.contains(&format!("-FeedName {NEW_FEED}"))
+            && feed_step.contains(&format!("-OutputPath dist\\{NEW_FEED}")),
+        "the feed step must generate {NEW_FEED} to dist\\{NEW_FEED}"
+    );
+
+    // It is uploaded after the package, uncacheable, at its own name.
+    let publish_step_start = job
+        .rfind("name: Publish")
+        .expect("the publish step must exist");
+    let publish_step = &job[publish_step_start..];
+    let pkg_upload_pos = publish_step
+        .find("gs://$env:BUCKET/windows/$env:PKG_NAME")
+        .expect("the publish step must upload the package");
+    let upload =
+        format!("gcloud storage cp \"dist\\{NEW_FEED}\" \"gs://$env:BUCKET/windows/{NEW_FEED}\"");
+    let at = publish_step
+        .find(&upload)
+        .unwrap_or_else(|| panic!("the publish step must upload {NEW_FEED} to windows/{NEW_FEED}"));
+    assert!(
+        pkg_upload_pos < at,
+        "{NEW_FEED} must be uploaded after the package it names"
+    );
+    let flags = publish_step[at + upload.len()..]
+        .lines()
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        flags.contains("--content-type=application/appinstaller")
+            && flags.contains("--cache-control=\"no-cache, max-age=0\""),
+        "{NEW_FEED} must be uploaded as application/appinstaller with \
+         no-cache, max-age=0; got {flags:?}"
+    );
+    assert_eq!(
+        publish_step.matches("gcloud storage cp").count(),
+        2,
+        "the publish step uploads the package and one feed, nothing else"
+    );
+
+    // The old name is neither generated nor uploaded, anywhere it runs.
+    assert!(
+        !job_code.contains(OLD_FEED),
+        "the windows-app job must no longer generate or upload {OLD_FEED}"
+    );
+
+    // Everything a new install is pointed at names the new feed.
+    let publish_job = extract_job(&workflow, "publish");
+    assert!(
+        publish_job.contains(&format!("{FEED_BASE}{NEW_FEED}")) && !publish_job.contains(OLD_FEED),
+        "the release notes must point contributors at {NEW_FEED}"
+    );
+    let updater = read("windows/src/TraceCommons.App/AppUpdater.cs");
+    assert!(
+        updater.contains(&format!("new Uri(\"{FEED_BASE}{NEW_FEED}\")"))
+            && !updater.contains(OLD_FEED),
+        "AppUpdater.FeedUri must be the {NEW_FEED} address"
+    );
+    let site = read("community/public/app.js");
+    assert!(
+        site.contains(&format!("{FEED_BASE}{NEW_FEED}")) && !site.contains(OLD_FEED),
+        "the community site's Windows install link must be {NEW_FEED}"
+    );
+
+    // CI generates the new feed and checks that its Uri is its own address.
+    let ci = executable_text(&read(".github/workflows/clients.yml"));
+    assert!(
+        ci.contains(&format!("$name = '{NEW_FEED}'")) && ci.contains("-FeedName $name"),
+        "clients.yml must generate {NEW_FEED} with make-appinstaller.ps1"
+    );
+    assert!(
+        !ci.contains(OLD_FEED),
+        "clients.yml must no longer generate {OLD_FEED}"
+    );
+    assert!(
+        ci.contains("does not name itself"),
+        "clients.yml must check that the feed's AppInstaller@Uri is its own address"
+    );
 }

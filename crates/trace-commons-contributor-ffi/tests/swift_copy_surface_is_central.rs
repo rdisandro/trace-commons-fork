@@ -365,13 +365,15 @@ fn placeholders() -> impl Iterator<Item = &'static &'static str> {
         .chain(trace_commons_contributor::preview_copy::MONITOR_PLACEHOLDERS)
         .chain(trace_commons_contributor::shell_words_copy::SHELL_WORDS_PLACEHOLDERS)
         .chain(trace_commons_contributor::insights::analytics_copy::ANALYTICS_PLACEHOLDERS)
+        .chain(trace_commons_contributor::insights::skills_copy::PLACEHOLDERS)
+        .chain(trace_commons_contributor::chat_copy::CHAT_PLACEHOLDERS)
 }
 
 /// The core sentences no Swift literal may hold, by where they come from.
 fn pinned_sentences() -> Vec<(&'static str, String)> {
     use trace_commons_contributor::{
         consent_copy as consent, daemon::automatic_gate::Disclosure, daemon::policy::ProjectMode,
-        preview_copy, privacy_scan_copy, project_copy, quit_copy, withdraw,
+        preview_copy, project_copy, quit_copy, withdraw,
     };
     let counted = |text: String| text.replace(&COUNT.to_string(), HOLE);
     let mut pinned: Vec<(&'static str, String)> = Vec::new();
@@ -505,6 +507,13 @@ fn pinned_sentences() -> Vec<(&'static str, String)> {
             .map(|(_, words)| holed((*words).to_owned()))
             .collect(),
     );
+    add(
+        "insights::skills_copy::COPY",
+        trace_commons_contributor::insights::skills_copy::COPY
+            .iter()
+            .map(|(_, words)| holed((*words).to_owned()))
+            .collect(),
+    );
     // The menu-bar Contribution mode pill, its override confirmations and
     // their refusal lines (#1173).
     add(
@@ -552,12 +561,7 @@ fn pinned_sentences() -> Vec<(&'static str, String)> {
         .collect(),
     );
 
-    // Scrubbing: the extra privacy scan, the removed-summary panel, and the
-    // surviving-secret line.
-    add(
-        "privacy_scan_copy",
-        table(json!(privacy_scan_copy::privacy_scan_copy())),
-    );
+    // Scrubbing: the removed-summary panel and the surviving-secret line.
     // The health banner (R6/R7, #1173): every label's words and the
     // core-down banner.
     {
@@ -610,14 +614,12 @@ fn pinned_sentences() -> Vec<(&'static str, String)> {
     );
     add(
         "quit_copy::quit_prompt",
-        [
-            quit_copy::QuitRole::Hosting,
-            quit_copy::QuitRole::Attached,
-            quit_copy::QuitRole::Unavailable,
-        ]
-        .into_iter()
-        .flat_map(|role| table(json!(quit_copy::quit_prompt(role))))
-        .collect(),
+        [(true, false), (false, true), (true, true)]
+            .into_iter()
+            .flat_map(|(compute, private_ai)| {
+                table(json!(quit_copy::quit_prompt(compute, private_ai)))
+            })
+            .collect(),
     );
 
     // The words the macOS shell wrote in Swift until #1146 parity
@@ -706,6 +708,14 @@ fn pinned_sentences() -> Vec<(&'static str, String)> {
         .map(str::to_owned)
         .to_vec(),
     );
+    // Near AI Gateway Chat UI copy (chat_copy::chat_copy).
+    add(
+        "chat_copy::chat_copy",
+        table(json!(trace_commons_contributor::chat_copy::chat_copy()))
+            .into_iter()
+            .map(holed)
+            .collect(),
+    );
     pinned
 }
 
@@ -714,25 +724,6 @@ fn pinned_sentences() -> Vec<(&'static str, String)> {
 /// names a file and the fragment, so a NEW file repeating the same words
 /// still fails. Remove an entry when its reason stops being true.
 const ALLOWED: &[(&str, &str, &str)] = &[
-    // The export-failure fallback (`HealthCopy.onHoldFallback`): the core's
-    // `on_hold_copy()`, verbatim, drawn only when `tc_health_copy_json`
-    // returns NULL for a reported label -- a caught panic -- so a reported
-    // condition is never drawn as healthy.
-    (
-        "TraceCommonsApp/HealthCopy.swift",
-        "Contributions are on hold.",
-        "health export-failure fallback",
-    ),
-    (
-        "TraceCommonsApp/HealthCopy.swift",
-        "Something is stopping traces from being sent.",
-        "health export-failure fallback",
-    ),
-    (
-        "TraceCommonsApp/HealthCopy.swift",
-        "Nothing has been lost, and nothing has gone out.",
-        "health export-failure fallback",
-    ),
     // The legacy History rollup tallies and the queue's week figures, which
     // held the core's status words as headings, left the shell with the
     // legacy screens (R15); their allowances went with them.
@@ -866,6 +857,20 @@ const SURFACES: &[(&str, &str, &str, &str, &str)] = &[
         "TCCoreCopy.shellWordsCopyJSON",
         "TCBridge/TCCoreCopy.swift",
         "tc_shell_words_copy_json",
+    ),
+    (
+        "Gateway Chat words",
+        "TraceCommonsApp/Views/Chat/ChatWords.swift",
+        "TCCoreCopy.chatCopyJSON",
+        "TCBridge/TCCoreCopy.swift",
+        "tc_chat_copy_json",
+    ),
+    (
+        "Gateway Chat composer tier disclosure",
+        "TraceCommonsApp/Views/Chat/ChatComposerView.swift",
+        "TCCoreCopy.chatTierDisclosureLine",
+        "TCBridge/TCCoreCopy.swift",
+        "tc_chat_tier_disclosure_line",
     ),
     (
         "monitor Traces badge words",
@@ -1014,17 +1019,12 @@ const SURFACES: &[(&str, &str, &str, &str, &str)] = &[
         "TCBridge/TCCoreCopy.swift",
         "tc_arming_offer_copy_json",
     ),
+    // Settings > Projects and first-run Tools no longer confirm Automatic:
+    // #2093 turns it on at once everywhere. The offer's words still show
+    // on the Traces card above and in the Monitor's popover.
     (
-        "arming confirmation",
-        "TraceCommonsApp/Views/Settings/ProjectsSection.swift",
-        "TCCoreCopy.armingOfferCopyJSON",
-        "TCBridge/TCCoreCopy.swift",
-        "tc_arming_offer_copy_json",
-    ),
-    (
-        // A repo's rule under Customize on Tools, where Rules now lives.
-        "first-run arming confirmation",
-        "TraceCommonsApp/Views/FirstRun/ToolsScreen.swift",
+        "arming offer popover",
+        "TraceCommonsApp/Views/Monitor/MonitorNotices.swift",
         "TCCoreCopy.armingOfferCopyJSON",
         "TCBridge/TCCoreCopy.swift",
         "tc_arming_offer_copy_json",
@@ -1068,17 +1068,10 @@ const SURFACES: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "quit prompt",
-        "TraceCommonsApp/AppModel.swift",
-        "quitPromptJSON()",
-        "TCBridge/TCDaemon.swift",
-        "tc_quit_prompt_json",
-    ),
-    (
-        "quit prompt without a watcher",
         "TraceCommonsApp/AppDelegate.swift",
-        "TCCoreCopy.quitPromptWithoutWatcherJSON",
+        "TCCoreCopy.quitReasonPromptJSON",
         "TCBridge/TCCoreCopy.swift",
-        "tc_quit_prompt_json",
+        "tc_quit_reason_prompt_json",
     ),
     (
         "first run",
@@ -1236,8 +1229,8 @@ fn swift_screens_render_core_copy_at_every_safety_surface() {
     }
 
     // The quit alert shows the prompt it was handed and is not confirmable
-    // without one; the hosting sentence it used to hard-code is false for
-    // an attached app.
+    // without one: a prompt that cannot be read refuses the quit rather
+    // than quitting while compute or Private AI is still running.
     let delegate = read("TraceCommonsApp/AppDelegate.swift");
     let delegate_code = swift_code(&delegate);
     for rendered in [
@@ -1245,7 +1238,8 @@ fn swift_screens_render_core_copy_at_every_safety_surface() {
         "prompt.body",
         "prompt.confirm",
         "prompt.cancel",
-        "guardletpromptelse{returnfalse}",
+        "QuitPrompt.decision(",
+        "case.refuse:returnfalse",
     ] {
         assert!(
             delegate_code

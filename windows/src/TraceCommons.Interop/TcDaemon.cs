@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
 
 namespace TraceCommons.Interop;
@@ -280,15 +282,34 @@ public sealed class TcDaemon : IDisposable
     }
 
     /// <summary>
-    /// The core's quit prompt for this handle (<c>tc_quit_prompt_json</c>):
-    /// the hosting one while this daemon runs, the no-watcher one once
-    /// teardown has begun. Null only if the core could not produce one.
+    /// The turn index over the body an open preview showed
+    /// (<c>tc_preview_turns_json</c>; the Mac's <c>TCDaemon.previewTurns</c>,
+    /// TCDaemon.swift:351-362), as its raw JSON, or the fixed label it was
+    /// refused with. Blocks while the daemon re-reads the session, so callers
+    /// run it off the UI thread.
     /// </summary>
-    public QuitPrompt? QuitPrompt() =>
-        WithHandle(
-            h => Interop.QuitPrompt.Parse(
-                NativeMethods.TakeOwnedString(NativeMethods.tc_quit_prompt_json(h))),
-            Interop.QuitPrompt.WithoutWatcher());
+    public (string? Json, string? Error) PreviewTurns(string entryId, string bodyDigest)
+    {
+        ArgumentNullException.ThrowIfNull(entryId);
+        ArgumentNullException.ThrowIfNull(bodyDigest);
+
+        (IntPtr json, IntPtr err, bool refused) = WithHandle(
+            h =>
+            {
+                IntPtr p = NativeMethods.tc_preview_turns_json(h, entryId, bodyDigest, out IntPtr e);
+                return (p, e, false);
+            },
+            (IntPtr.Zero, IntPtr.Zero, true));
+
+        if (refused)
+        {
+            return (null, "daemon-not-running");
+        }
+
+        string? error = NativeMethods.TakeOwnedString(err);
+        string? body = NativeMethods.TakeOwnedString(json);
+        return body is null ? (null, error ?? "unknown error") : (body, null);
+    }
 
     /// <summary>
     /// Registers <paramref name="handler"/>, invoked with each JSON event
@@ -299,9 +320,17 @@ public sealed class TcDaemon : IDisposable
     /// Returns null if the ABI refused -- a NULL handle or a stopped daemon;
     /// token 0 is never valid.
     /// </summary>
-    public TcSubscription? Subscribe(Action<string> handler)
+    public TcSubscription? Subscribe(Action<string> handler) => Subscribe(handler, null);
+
+    /// <summary>
+    /// <see cref="Subscribe(Action{string})"/>, declaring the opt-in events
+    /// in <paramref name="accepts"/> (<c>tc_subscribe_with_accepts</c>). None
+    /// is exactly <c>tc_subscribe</c>.
+    /// </summary>
+    public TcSubscription? Subscribe(Action<string> handler, IReadOnlyList<string>? accepts)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        string? acceptsJson = accepts is null ? null : System.Text.Json.JsonSerializer.Serialize(accepts);
 
         // Both the delegate and the ctx box must outlive every possible
         // callback, i.e. until tc_unsubscribe RETURNS. The delegate needs its
@@ -314,7 +343,11 @@ public sealed class TcDaemon : IDisposable
         NativeMethods.TcEventCallback callback = OnEvent;
         GCHandle callbackHandle = GCHandle.Alloc(callback);
 
-        ulong token = WithHandle(h => NativeMethods.tc_subscribe(h, callback, ctx), 0UL);
+        ulong token = WithHandle(
+            h => acceptsJson is null
+                ? NativeMethods.tc_subscribe(h, callback, ctx)
+                : NativeMethods.tc_subscribe_with_accepts(h, acceptsJson, callback, ctx),
+            0UL);
 
         if (token == 0)
         {
@@ -325,7 +358,83 @@ public sealed class TcDaemon : IDisposable
             return null;
         }
 
-        return new TcSubscription(token, ctxHandle, callbackHandle);
+        var subscription = new TcSubscription(token, ctxHandle, callbackHandle, handler);
+        lock (_gate)
+        {
+            _latest = subscription;
+        }
+
+        return subscription;
+    }
+
+    /// <summary>The subscription <see cref="Redeclare"/> acts on: the last one made.</summary>
+    private TcSubscription? _latest;
+
+    /// <summary>
+    /// Old registrations whose unsubscribe did not hold at redeclaration:
+    /// their roots stay held, and shutdown tries them again before it frees
+    /// the handle, leaking it instead if any still might call back.
+    /// </summary>
+    private readonly List<(ulong Token, GCHandle Ctx, GCHandle Callback)> _stranded = new();
+
+    /// <summary>
+    /// Declares <paramref name="accepts"/> on the live subscription in place
+    /// of its earlier list (<c>TCDaemon.redeclare</c>, TCDaemon.swift:448),
+    /// the whole list, never an addition. The same handler is registered
+    /// again with the new list first, then the old registration is
+    /// unsubscribed, so no event falls between them (one may arrive twice).
+    /// The subscription object the caller holds now carries the new token.
+    /// If the old unsubscribe does not hold, its roots are kept for good
+    /// rather than freed under a callback that can still fire. Empty or null
+    /// <paramref name="accepts"/> is a plain <c>tc_subscribe</c>. False when
+    /// there is no live subscription or the new registration was refused, in
+    /// which case the old one stays as it was.
+    /// </summary>
+    public bool Redeclare(IReadOnlyList<string>? accepts)
+    {
+        TcSubscription? current;
+        lock (_gate)
+        {
+            current = _latest;
+        }
+
+        if (current is null || current.Handler is null || !current.RootsHeld)
+        {
+            return false;
+        }
+
+        IReadOnlyList<string>? declared = accepts is { Count: > 0 } ? accepts : null;
+        TcSubscription? next = Subscribe(current.Handler, declared);
+        lock (_gate)
+        {
+            _latest = current;
+        }
+
+        if (next is null)
+        {
+            return false;
+        }
+
+        ulong oldToken = current.Token;
+        (GCHandle oldCtx, GCHandle oldCallback) = current.DetachRoots();
+        (GCHandle newCtx, GCHandle newCallback) = next.DetachRoots();
+        current.Replace(next.Token, newCtx, newCallback);
+
+        bool confirmed = WithHandle(h => AttemptUnsubscribe(h, oldToken), false);
+        if (confirmed)
+        {
+            if (oldCtx.IsAllocated) oldCtx.Free();
+            if (oldCallback.IsAllocated) oldCallback.Free();
+        }
+        else
+        {
+            lock (_gate)
+            {
+                _stranded.Add((oldToken, oldCtx, oldCallback));
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -519,6 +628,21 @@ public sealed class TcDaemon : IDisposable
             }
 
             subscription.ReleaseRoots();
+        }
+
+        // Registrations a redeclaration could not unsubscribe: the same
+        // barrier, or the handle is leaked rather than freed under them.
+        foreach ((ulong token, GCHandle ctx, GCHandle callback) in _stranded.ToArray())
+        {
+            bool confirmed = AttemptUnsubscribe(handle, token) || RetryUnsubscribeOnPlainThread(handle, token, unsubscribe);
+            if (!confirmed)
+            {
+                return ShutdownOutcome.Leaked;
+            }
+
+            if (ctx.IsAllocated) ctx.Free();
+            if (callback.IsAllocated) callback.Free();
+            _stranded.Remove((token, ctx, callback));
         }
 
         // Sequential, on this one thread: tc_daemon_stop must not run

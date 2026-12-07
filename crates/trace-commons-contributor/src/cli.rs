@@ -5,10 +5,16 @@ use std::path::PathBuf;
 
 #[path = "cli/config.rs"]
 mod config_cli;
+#[path = "cli/feature_flags.rs"]
+mod feature_flags_cli;
+#[path = "cli/hermes.rs"]
+mod hermes_cli;
 #[path = "cli/insights.rs"]
 mod insights_cli;
 #[path = "cli/mission_draft.rs"]
 mod mission_draft_cli;
+#[path = "cli/skills_catalog.rs"]
+mod skills_catalog_cli;
 
 /// The `--version` line: the build identity, then the channel
 /// (`channel::VERSION_CHANNEL_SUFFIX`), last, where the macOS bundle scripts
@@ -45,9 +51,34 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum RedTeamCommand {
+    /// Execute one sandboxed tool call on behalf of OpenCode's plugin shim.
+    Tool { name: String },
+    /// List or forget the Red SandBox builds you chose to trust.
+    Trust {
+        #[command(subcommand)]
+        action: RedTeamTrust,
+    },
+}
+
+#[derive(Subcommand)]
+enum RedTeamTrust {
+    /// List the trusted Red SandBox builds.
+    List,
+    /// Forget the trusted build whose hash starts with this prefix.
+    Forget { prefix: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Inspect feature flags and change per-machine overrides.
+    FeatureFlags(feature_flags_cli::FlagArgs),
+    /// Sign and verify the server's Skills catalog document (operator use).
+    SkillsCatalog(skills_catalog_cli::CatalogArgs),
     /// Discover, inspect, preview, and apply running-app settings as JSON
     Config(config_cli::ConfigArgs),
+    /// Manage Hermes Agent / Hermes Gateway Private AI routing and plugin installation
+    Hermes(hermes_cli::HermesArgs),
     /// Launch a coding tool in this terminal with an isolated saved account.
     Launch(crate::managed::cli::LaunchArgs),
     /// Manage saved native subscriptions and OS-protected API keys.
@@ -68,6 +99,12 @@ enum Command {
         /// The proxy's home: `<config dir>/managed-routes/<session id>`
         #[arg(long)]
         home: Option<PathBuf>,
+    },
+    /// Internal Red Team sandbox tool bridge (`red-team tool <name>`).
+    #[command(hide = true, name = "red-team")]
+    RedTeam {
+        #[command(subcommand)]
+        action: RedTeamCommand,
     },
     #[command(hide = true)]
     ManagedSessionBind {
@@ -198,8 +235,10 @@ enum Command {
         /// Run the full pipeline but upload nothing
         #[arg(long)]
         dry_run: bool,
-        /// PII filter backend: near-ai (requires TRACE_NEAR_AI_PRIVACY_API_KEY)
-        #[arg(long)]
+        /// Retired with the client-side NEAR AI second scan. Accepted so an
+        /// older script still runs, and ignored: uploads are scrubbed locally
+        /// only.
+        #[arg(long, hide = true)]
         pii_filter: Option<String>,
         /// Write a JSON manifest of uploaded envelope ids (submission_id + status) to this path
         #[arg(long)]
@@ -550,12 +589,20 @@ pub fn run() -> std::process::ExitCode {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// Whether `argv0` names this binary as `near-ai`: the binary itself, or the
+/// MSIX console alias `near-ai-gateway-helper.exe` that Windows Terminal runs
+/// under Gateway's package identity.
+fn is_near_ai_name(argv0: &std::ffi::OsStr) -> bool {
+    std::path::Path::new(argv0)
+        .file_stem()
+        .is_some_and(|stem| stem == "near-ai" || stem == "near-ai-gateway-helper")
+}
+
 fn run_on_this_thread() -> std::process::ExitCode {
     use clap::CommandFactory;
     let canonical = std::env::args_os()
         .next()
-        .and_then(|p| PathBuf::from(p).file_stem().map(|s| s == "near-ai"))
-        .unwrap_or(false);
+        .is_some_and(|argv0| is_near_ai_name(&argv0));
     let mut command = Cli::command();
     if canonical {
         command = command
@@ -618,6 +665,40 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         crate::managed::statusline::run(home.as_deref()).await;
         return Ok(());
     }
+    if let Command::RedTeam {
+        action: RedTeamCommand::Tool { name },
+    } = &cli.command
+    {
+        let code = crate::managed::red_team::run_tool(name);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    if let Command::RedTeam {
+        action: RedTeamCommand::Trust { action },
+    } = &cli.command
+    {
+        use crate::managed::red_team::{TrustAction, trust_command};
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let (out, err, code) = trust_command(
+            match action {
+                RedTeamTrust::List => TrustAction::List,
+                RedTeamTrust::Forget { prefix } => TrustAction::Forget(prefix.clone()),
+            },
+            &env,
+        );
+        for line in out {
+            println!("{line}");
+        }
+        for line in err {
+            eprintln!("{line}");
+        }
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
     if let Command::MissionDraft { file } = &cli.command {
         let review = crate::mission_draft::review_file(file)?;
         if cli.json {
@@ -641,15 +722,25 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&preview)?);
         return Ok(());
     }
+    if let Command::FeatureFlags(args) = &cli.command {
+        return feature_flags_cli::run(args, cli.json, cli.config_dir.clone());
+    }
+    if let Command::SkillsCatalog(args) = &cli.command {
+        return skills_catalog_cli::run(args);
+    }
     if let Command::Config(args) = &cli.command {
         let store = ConfigStore::resolve_existing(cli.config_dir.clone())
             .map_err(|_| anyhow::anyhow!("config-state-dir-unavailable: check --config-dir"))?;
         return config_cli::run(&store, args);
     }
+    if let Command::Hermes(args) = &cli.command {
+        let store = ConfigStore::resolve_existing(cli.config_dir.clone()).ok();
+        return hermes_cli::run(store.as_ref(), args, cli.json);
+    }
     let store = ConfigStore::resolve(cli.config_dir)?;
     match cli.command {
         Command::Launch(args) => {
-            let code = crate::managed::cli::launch(&store, args).await?;
+            let code = crate::managed::cli::launch(&store, args, cli.json).await?;
             std::process::exit(code);
         }
         Command::Accounts { action } => {
@@ -745,6 +836,9 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             outcome,
             invite,
         } => {
+            if pii_filter.is_some() {
+                crate::retired_second_scan::note_ignored();
+            }
             let sel = commands::SubmitSelection {
                 all,
                 since: since.as_deref(),
@@ -753,7 +847,6 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 yes,
                 pick,
                 dry_run,
-                pii_filter: pii_filter.as_deref(),
                 manifest: manifest.as_deref(),
                 attest_out: attest_out.as_deref(),
                 attest_post: attest_post.as_deref(),
@@ -767,11 +860,15 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             commands::submit(&store, &sel).await
         }
         Command::ImportPreview { .. }
+        | Command::FeatureFlags(_)
+        | Command::SkillsCatalog(_)
         | Command::Config(_)
+        | Command::Hermes(_)
         | Command::Insights(_)
         | Command::MissionDraft { .. }
         | Command::MissionDrafts(_)
-        | Command::Statusline { .. } => {
+        | Command::Statusline { .. }
+        | Command::RedTeam { .. } => {
             anyhow::bail!("import-preview-dispatch-invalid")
         }
         Command::ImportAntigravity { project, all } => {
@@ -964,6 +1061,34 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn parses_red_team_trust_list_and_forget() {
+        assert!(matches!(
+            Cli::try_parse_from(["near-ai", "red-team", "trust", "list"])
+                .unwrap()
+                .command,
+            Command::RedTeam {
+                action: RedTeamCommand::Trust {
+                    action: RedTeamTrust::List
+                }
+            }
+        ));
+        match Cli::try_parse_from(["near-ai", "red-team", "trust", "forget", "f4a9b480"])
+            .unwrap()
+            .command
+        {
+            Command::RedTeam {
+                action:
+                    RedTeamCommand::Trust {
+                        action: RedTeamTrust::Forget { prefix },
+                    },
+            } => assert_eq!(prefix, "f4a9b480"),
+            _ => panic!("not a trust forget"),
+        }
+        assert!(Cli::try_parse_from(["near-ai", "red-team", "trust"]).is_err());
+        assert!(Cli::try_parse_from(["near-ai", "red-team", "trust", "forget"]).is_err());
+    }
+
     /// `--config-dir`'s help names the override variable this build reads,
     /// so a staging build does not tell people to set production's.
     #[test]
@@ -980,6 +1105,31 @@ mod tests {
             help.contains(&format!("${}", crate::channel::STATE_DIR_ENV)),
             "{help}"
         );
+    }
+
+    /// The MSIX's console alias runs the same binary as
+    /// `near-ai-gateway-helper.exe`; it must present itself as `near-ai`, as
+    /// the release workflow's install check and Windows Terminal expect.
+    #[test]
+    fn the_windows_helper_alias_is_a_near_ai_name() {
+        use std::ffi::OsStr;
+        for name in [
+            "near-ai",
+            "/opt/bin/near-ai",
+            "near-ai.exe",
+            "near-ai-gateway-helper.exe",
+            "/WindowsApps/Iqlusion.TraceCommons_ycm4v9153hzvp/near-ai-gateway-helper.exe",
+        ] {
+            assert!(is_near_ai_name(OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "trace-commons-contributor",
+            "near-ai-gateway",
+            "near",
+            "helper.exe",
+        ] {
+            assert!(!is_near_ai_name(OsStr::new(name)), "{name}");
+        }
     }
 
     fn parse(args: &[&str]) -> Cli {

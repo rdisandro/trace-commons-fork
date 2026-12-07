@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using TraceCommons.App.ViewModels;
+using TraceCommons.Interop;
 using Windows.Storage.Pickers;
 
 namespace TraceCommons.App.Controls;
@@ -14,30 +15,97 @@ public sealed partial class InsightsView : UserControl, IDisposable
     private string? _file;
     private readonly EpisodeMemberDraftBinding _episodeMemberDraft = new();
     private bool _closed;
-    public InsightsViewModel ViewModel { get; } = new();
+    public InsightsViewModel ViewModel { get; }
     public event EventHandler? ContributionSetupRequested;
 
-    public InsightsView(IntPtr window)
+    /// <param name="viewModel">
+    /// The tabs' state; a sample window passes one over the refusing sample
+    /// service and the Mac's sample benchmarks.
+    /// </param>
+    public InsightsView(IntPtr window, InsightsViewModel? viewModel = null)
     {
+        ViewModel = viewModel ?? new InsightsViewModel();
         InitializeComponent();
         _window = window;
         DataContext = ViewModel;
         Unloaded += (_, _) => { _episodeMemberDraft.Clear(); ViewModel.Cancel(); };
+        TabBar.Pressed += OnTabPressed;
+        _pages[InsightsViewModel.OverviewTab] = Page0;
+        _pages[InsightsViewModel.PatternsTab] = Page1;
+        _pages[InsightsViewModel.BenchmarksTab] = Page2;
+        _pages[InsightsViewModel.SessionsTab] = Page3;
+        _pages[InsightsViewModel.AnalyzeTab] = Page4;
+        ShowPage(InsightsViewModel.OverviewTab);
+        WireWeekExtras();
     }
     public async Task ActivateAsync()
     {
         await ViewModel.LoadAsync();
         _activated = true;
-        await ViewModel.SelectTabAsync(Tabs.SelectedIndex);
+        await ViewModel.SelectTabAsync(_tab);
     }
-    // Set once the core's words are loaded. The Pivot selects its first tab
-    // while the control is built, before then, and that read would present
-    // with no words; ActivateAsync reads the tab on screen instead.
-    private bool _activated;
-    // The tabs read their figures when shown; Analyze reads nothing new.
-    private async void OnTabChanged(object sender, SelectionChangedEventArgs args)
+
+    /// <summary>Skills' "review settings" action: Settings opens (InsightsView.swift <c>openSkillsSettings</c>).</summary>
+    public event EventHandler? SkillsSettingsRequested;
+
+    private InsightsSkillsView? _skills;
+
+    /// <summary>
+    /// The daemon's <c>insights_skills</c> flag: Skills is added after
+    /// Benchmarks, the Mac's place for it, or removed. Removing it while it
+    /// is shown shows Overview.
+    /// </summary>
+    public void SetSkillsEnabled(bool enabled)
     {
-        if (!_closed && _activated && Tabs.SelectedIndex >= 0) await ViewModel.SelectTabAsync(Tabs.SelectedIndex);
+        if (_closed) return;
+        if (enabled && _skills is null)
+        {
+            _skills = new InsightsSkillsView(ViewModel.Skills, () => SkillsSettingsRequested?.Invoke(this, EventArgs.Empty)) { Visibility = Visibility.Collapsed };
+            _ = ViewModel.SetSkillsEnabled(true);
+            TabBar.AddSkills(ViewModel.Skills.Text("skills_title"));
+            Pages.Children.Add(_skills);
+            _pages[InsightsViewModel.SkillsTab] = _skills;
+            ShowPage(_tab);
+        }
+        else if (!enabled && _skills is not null)
+        {
+            bool shown = _tab == InsightsViewModel.SkillsTab;
+            InsightsSkillsView view = _skills;
+            _skills = null;
+            view.Close();
+            _ = ViewModel.SetSkillsEnabled(false);
+            TabBar.RemoveSkills();
+            Pages.Children.Remove(view);
+            _pages.Remove(InsightsViewModel.SkillsTab);
+            if (shown)
+            {
+                ShowPage(InsightsViewModel.OverviewTab);
+                if (_activated) _ = ViewModel.SelectTabAsync(_tab);
+            }
+        }
+    }
+    // Set once the core's words are loaded. The first tab is shown while the
+    // control is built, before then, and that read would present with no
+    // words; ActivateAsync reads the tab on screen instead.
+    private bool _activated;
+    private readonly System.Collections.Generic.Dictionary<int, FrameworkElement> _pages = new();
+    private int _tab = InsightsViewModel.OverviewTab;
+    // A tab shows its page; the tabs read their figures when shown, and
+    // Analyze reads nothing new.
+    private async void OnTabPressed(int tab)
+    {
+        bool changed = tab != _tab;
+        ShowPage(tab);
+        if (changed && !_closed && _activated) await ViewModel.SelectTabAsync(_tab);
+    }
+    private void ShowPage(int tab)
+    {
+        _tab = tab;
+        foreach ((int id, FrameworkElement page) in _pages)
+        {
+            page.Visibility = id == tab ? Visibility.Visible : Visibility.Collapsed;
+        }
+        TabBar.Show(tab);
     }
     // A week picker's own index follows the model; only a choice the model
     // is not already showing reads again.
@@ -67,6 +135,51 @@ public sealed partial class InsightsView : UserControl, IDisposable
     {
         if (sender is FrameworkElement { Tag: string pattern }) await ViewModel.Patterns.ToggleSessionsAsync(pattern);
     }
+    private async void OnBenchmarksChoice(object sender, SelectionChangedEventArgs args)
+    {
+        if (_closed) return;
+        await ViewModel.Benchmarks.ChooseAsync(BenchPeriod.SelectedIndex, BenchPopulation.SelectedIndex);
+    }
+
+    /// <summary>A share row read as one element, as <c>.accessibilityElement(children: .combine)</c> does.</summary>
+    public static string ShareName(string task, string label) => task + ", " + label;
+
+    public static string PickName(string title, string model, string figure, string next) =>
+        string.Join(", ", title, model, figure, next);
+
+    public static string RowName(string model, string traces, string kept, string cost, string time) =>
+        string.Join(", ", model, traces, kept, cost, time);
+
+    /// <summary>A share bar's fill as a fraction of its track, at least 4 wide (InsightsBenchmarksTab.swift:368-371).</summary>
+    public static readonly DependencyProperty FractionProperty = DependencyProperty.RegisterAttached(
+        "Fraction", typeof(double), typeof(InsightsView), new PropertyMetadata(0.0, OnFractionChanged));
+
+    public static double GetFraction(DependencyObject element) => (double)element.GetValue(FractionProperty);
+
+    public static void SetFraction(DependencyObject element, double value) => element.SetValue(FractionProperty, value);
+
+    private static void OnFractionChanged(DependencyObject element, DependencyPropertyChangedEventArgs args)
+    {
+        if (element is not FrameworkElement bar || VisualTreeHelperParent(bar) is not FrameworkElement track) return;
+        // One SizeChanged handler per track, however often the fraction
+        // changes; it reads the fraction current when the track resizes.
+        if (!Tracked.TryGetValue(track, out _))
+        {
+            Tracked.Add(track, bar);
+            track.SizeChanged += (_, _) => SizeBar(bar, track);
+        }
+
+        SizeBar(bar, track);
+    }
+
+    /// <summary>The tracks whose bar already follows their width.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, FrameworkElement> Tracked = new();
+
+    private static void SizeBar(FrameworkElement bar, FrameworkElement track) =>
+        bar.Width = Math.Max(4, track.ActualWidth * GetFraction(bar));
+
+    private static DependencyObject? VisualTreeHelperParent(FrameworkElement element) => element.Parent;
+
     public void Deactivate() { _episodeMemberDraft.Clear(); ViewModel.Cancel(); }
     private async void OnChoose(object sender, RoutedEventArgs args)
     {

@@ -77,6 +77,10 @@ pub(crate) fn schema() -> Value {
             "subscription_usage_claude_on",
             "Permit explicit Refresh to read Claude subscription limits with the saved Claude sign-in. On by default. No background credential reads, trace upload, or routing change.",
         ),
+        (
+            "subscription_usage_gemini_on",
+            "Permit explicit Refresh to read Gemini subscription limits with the saved Gemini sign-in. On by default. No background credential reads, trace upload, or routing change.",
+        ),
         ("insights_ledger_feed", "Enable the Insights ledger feed."),
         (
             "insights_counter_pass",
@@ -114,6 +118,7 @@ pub(crate) fn schema() -> Value {
         "gemini_source",
         "cline_source",
         "opencode_source",
+        "antigravity_source",
         "trajectory_source",
     ] {
         let mut entry = source.clone();
@@ -274,7 +279,9 @@ pub(crate) fn preview(settings: &DaemonSettings, patch: &Value) -> Result<Value,
         .collect();
     let mut changes = Vec::new();
     for key in keys {
-        if before.get(key) == after.get(key) {
+        // The daemon's count of declaration writes, not a setting: it moves
+        // with the declaration the change list already names.
+        if key == "source_revisions" || before.get(key) == after.get(key) {
             continue;
         }
         let old = shown_before.get(key).cloned().unwrap_or(Value::Null);

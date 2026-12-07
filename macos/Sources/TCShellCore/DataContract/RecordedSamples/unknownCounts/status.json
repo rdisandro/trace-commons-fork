@@ -2,7 +2,9 @@
   "schema_version": "trace_commons.daemon.v1_1",
   "logged_in": true,
   "setup_complete": false,
+  "setup_scope": "0000000000000000000000000000000000000000000000000000000000000000",
   "account_scope": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "first_trace_at": null,
   "account_state": "ok",
   "account_state_reason": null,
   "near_ai_login_unconfirmed": false,
@@ -11,6 +13,8 @@
     "debugging_evaluation"
   ],
   "consent_hold": null,
+  "terms_hold": false,
+  "terms_version_owed": null,
   "paused": false,
   "queue_depth": 3,
   "queue_capacity_used": 3,

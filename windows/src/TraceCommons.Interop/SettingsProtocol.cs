@@ -53,6 +53,16 @@ public sealed class DaemonSettingsSnapshot
     [JsonPropertyName("queue_ttl_days")]
     public long QueueTtlDays { get; set; }
 
+    /// <summary>
+    /// The Insights weekly summary card's switch; null when the daemon did
+    /// not report one, and then no switch is drawn (InsightsSettingsCard.swift:37-40).
+    /// </summary>
+    [JsonPropertyName("insights_recap_card_enabled")]
+    public bool? InsightsRecapCardEnabled { get; set; }
+
+    [JsonPropertyName("insights_ledger_feed")]
+    public bool? InsightsLedgerFeed { get; set; }
+
     [JsonPropertyName("local_notifications")]
     public bool LocalNotifications { get; set; }
 
@@ -61,9 +71,6 @@ public sealed class DaemonSettingsSnapshot
 
     [JsonPropertyName("codex_root_configured")]
     public bool CodexRootConfigured { get; set; }
-
-    [JsonPropertyName("near_ai_configured")]
-    public bool NearAiConfigured { get; set; }
 
     [JsonPropertyName("admission_evidence_required")]
     public bool? AdmissionEvidenceRequired { get; set; }
@@ -113,6 +120,15 @@ public sealed class DaemonSettingsSnapshot
     /// </summary>
     [JsonPropertyName("cline_source_mode")]
     public string ClineSourceMode { get; set; } = string.Empty;
+
+    [JsonPropertyName("antigravity_source_mode")]
+    public string AntigravitySourceMode { get; set; } = string.Empty;
+
+    [JsonPropertyName("opencode_source_mode")]
+    public string? OpenCodeSourceMode { get; set; }
+
+    [JsonPropertyName("trajectory_source_mode")]
+    public string? TrajectorySourceMode { get; set; }
 
     /// <summary>
     /// The local proxy declaration as the daemon holds it. Absent means off:
@@ -175,10 +191,16 @@ public sealed class PrivateInferenceStateSnapshot
     public ushort? Port { get; set; }
 }
 
+/// <summary>
+/// The behaviour numbers Settings lets a person edit. The undo window
+/// (<c>approval_hold_secs</c>) is not one of them: the Mac has no such
+/// control, and it could be set low enough to remove undo altogether
+/// (owner decision W9-D1 (a), 2026-11-18, the Linux precedent of #2179).
+/// The daemon keeps whatever value it holds.
+/// </summary>
 public enum BehaviorSetting
 {
     QuiescenceMinutes,
-    ApprovalHoldSeconds,
     DigestHours,
 }
 
@@ -195,7 +217,6 @@ public static class BehaviorSettingsRequest
         double seconds = setting switch
         {
             BehaviorSetting.QuiescenceMinutes => displayedValue * 60,
-            BehaviorSetting.ApprovalHoldSeconds => displayedValue,
             BehaviorSetting.DigestHours => displayedValue * 3600,
             _ => throw new ArgumentOutOfRangeException(nameof(setting)),
         };
@@ -203,7 +224,6 @@ public static class BehaviorSettingsRequest
         string key = setting switch
         {
             BehaviorSetting.QuiescenceMinutes => "quiescence_secs",
-            BehaviorSetting.ApprovalHoldSeconds => "approval_hold_secs",
             BehaviorSetting.DigestHours => "digest_interval_secs",
             _ => throw new ArgumentOutOfRangeException(nameof(setting)),
         };
@@ -290,7 +310,18 @@ public sealed class ProjectSetting
     /// </summary>
     [JsonPropertyName("is_unresolved_bucket")]
     public bool IsUnresolvedBucket { get; set; }
+
+    [JsonPropertyName("offerable_modes")]
+    public string[]? OfferableModes { get; set; }
+
+    [JsonPropertyName("collision")]
+    public ProjectLabelCollision? Collision { get; set; }
 }
+
+public sealed record ProjectLabelCollision(
+    [property: JsonPropertyName("group")] string Group,
+    [property: JsonPropertyName("base_label")] string BaseLabel,
+    [property: JsonPropertyName("suffix")] string Suffix);
 
 /// <summary><c>list_audit</c>'s privacy-safe local change log.</summary>
 public sealed class AuditSettingsPayload

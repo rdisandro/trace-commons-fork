@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using TraceCommons.App.ViewModels;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 
 namespace TraceCommons.App.Controls;
 
@@ -24,16 +25,59 @@ public sealed partial class SettingsView : UserControl
     private bool _tokenContributionDialogOpen;
     private bool _inferenceEvidenceDialogOpen;
 
-    public SettingsView(DaemonHost host, LegacyMigrationOfferViewModel legacyOffer)
+    public SettingsView(DaemonHost host, LegacyMigrationOfferViewModel legacyOffer, UpdateCheckClock updateChecks)
     {
         LegacyOffer = legacyOffer ?? throw new ArgumentNullException(nameof(legacyOffer));
+        ArgumentNullException.ThrowIfNull(updateChecks);
         InitializeComponent();
+        BuildSections(host, updateChecks);
         LegacyOfferView.Offer = LegacyOffer;
         ManagedTerminalHost.Content = new ManagedTerminalPicker(host);
+        ManagedFavoritesHost.Content = new ManagedFavoritesCard(host);
+        BodySavedAccounts.Children.Add(new ManagedSessionsView(host, savedAccounts: true));
+        PrivateAILedgerFeedHost.Content = new PrivateAILedgerFeedCard(host);
+        InitializeShellSwitches();
+
+        // The Traces map's style (W6-D1), its card in General after the edge
+        // rail, as the Mac's (GeneralSection.swift:28); left out when the
+        // core gave no words for it.
+        if (MapStyleSwitch.Build() is { } mapStyle)
+        {
+            MapStyleHost.Content = mapStyle;
+        }
+        else
+        {
+            MapStyleCard.Visibility = Visibility.Collapsed;
+        }
 
         ViewModel = new PublicProfileViewModel(host);
+        ViewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ViewModel.ReadFailed) or nameof(ViewModel.ShowsReadNotice))
+            {
+                DrawProfileReadNotice();
+            }
+        };
+        DrawProfileReadNotice();
         Settings = new ContributorSettingsViewModel(host);
+        Settings.ConsentReadChanged += DrawConsentReadNotice;
+        DrawConsentReadNotice();
+        Settings.AuditReadChanged += DrawAuditNotice;
+        DrawAuditNotice();
         Loaded += OnFirstLoaded;
+    }
+
+    /// <summary>
+    /// The change log's read notice: a spinner until list_audit answers,
+    /// then the failure line with Retry while nothing has answered
+    /// (ChangesSection.swift:11-15); nothing once a read answered.
+    /// </summary>
+    private void DrawAuditNotice()
+    {
+        AuditLogRead audit = Settings.Audit;
+        AuditNoticeHost.Content = audit.ShowsReadNotice
+            ? global::TraceCommons.App.Controls.Settings.SettingsCards.ReadNotice(audit.ReadFailed, async (_, _) => await Settings.RetryAuditAsync())
+            : null;
     }
 
     public PublicProfileViewModel ViewModel { get; }
@@ -52,33 +96,55 @@ public sealed partial class SettingsView : UserControl
     private async void OnFirstLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnFirstLoaded;
-        await Task.WhenAll(ViewModel.LoadAsync(), Settings.LoadAsync());
+        await Task.WhenAll(ViewModel.LoadAsync(), Settings.LoadAsync(), Settings.RefreshStartupAsync());
     }
 
-    /// <summary>
-    /// Asks the window for the model-calls destination, which owns the
-    /// switch now.
-    ///
-    /// <para>
-    /// Raised as an event rather than navigating from here: this control is
-    /// one pane's content and knows nothing about the rail it sits in, and a
-    /// reference back to the window would be the only one in the file.
-    /// </para>
-    /// </summary>
-    public event EventHandler? OpenPrivateInferenceRequested;
-
-    private void OnOpenPrivateInference(object sender, RoutedEventArgs e)
+    internal void ShowPrivateAIControls(PrivateInferenceView page)
     {
-        OpenPrivateInferenceRequested?.Invoke(this, EventArgs.Empty);
+        var controls = new PrivateInferenceSettingsView(page.ViewModel);
+        controls.Loaded += async (_, _) => await page.EnsureLoadedAsync();
+        PrivateInferenceSettingsHost.Content = controls;
+        AccountCredentialHost.Content = new PrivateInferenceSettingsView(page.ViewModel, accountOnly: true);
+        if (page.ViewModel.Available)
+            PrivateAIFundingHost.Content = new NearAiFundingCard(page.ViewModel.SettingsFunding);
+    }
+
+    internal void BringPrivateAIIntoView()
+    {
+        void ScrollWhenArranged() => DispatcherQueue.TryEnqueue(
+            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () => ScrollTo(SettingsSection.PrivateAI));
+
+        if (IsLoaded)
+        {
+            ScrollWhenArranged();
+            return;
+        }
+
+        Loaded += OnLoaded;
+        void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            Loaded -= OnLoaded;
+            ScrollWhenArranged();
+        }
     }
 
     /// <summary>
     /// Asks the window to start the first run once "Set up again" unenrolled
-    /// this device. Raised as an event for the reason
-    /// <see cref="OpenPrivateInferenceRequested"/> is: this control knows
-    /// nothing about the onboarding window.
+    /// this device. The window owns the onboarding navigation.
     /// </summary>
     public event EventHandler? SetUpAgainRequested;
+
+    /// <summary>
+    /// Opens the About window (spec W24-D1 (a): a row in Settings and one in
+    /// the tray menu). Raised for the window to open, as the others are.
+    /// </summary>
+    public event EventHandler? AboutRequested;
+
+    /// <summary>The About row's word: "About" and the app's name (<c>about_app</c>).</summary>
+    public string AboutTitle => TraceCommons.Interop.Shell.AboutLines.Title;
+
+    private void OnAbout(object sender, RoutedEventArgs e) => AboutRequested?.Invoke(this, EventArgs.Empty);
 
     private bool _setUpAgainDialogOpen;
 
@@ -91,22 +157,24 @@ public sealed partial class SettingsView : UserControl
     {
         // Not while another settings write runs: the confirmation would ask
         // for something that could not start.
-        if (_setUpAgainDialogOpen || !Settings.HasAccountAttention || Settings.IsBusy)
+        if (_setUpAgainDialogOpen || (!Settings.HasAccountAttention && !CanSetUpAccountAgain) || Settings.IsBusy || _accountActionBusy)
         {
             return;
         }
 
+        bool fromAttention = Settings.HasAccountAttention;
+        long? accountGeneration = _accountHost?.Account.Current;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = Settings.AccountAttentionConfirmTitle,
+            Title = fromAttention ? Settings.AccountAttentionConfirmTitle : AccountSetupWords!.ConfirmTitle,
             Content = new TextBlock
             {
-                Text = Settings.AccountAttentionConfirmBody,
+                Text = fromAttention ? Settings.AccountAttentionConfirmBody : AccountSetupWords!.ConfirmBody,
                 TextWrapping = TextWrapping.Wrap,
             },
-            PrimaryButtonText = Settings.AccountAttentionConfirmAction,
-            CloseButtonText = Settings.AccountAttentionConfirmCancel,
+            PrimaryButtonText = fromAttention ? Settings.AccountAttentionConfirmAction : AccountSetupWords!.ConfirmAction,
+            CloseButtonText = fromAttention ? Settings.AccountAttentionConfirmCancel : AccountSetupWords!.ConfirmCancel,
 
             // Keeping the enrollment is what Enter and Escape both do: the
             // primary button drops it.
@@ -126,9 +194,20 @@ public sealed partial class SettingsView : UserControl
             _setUpAgainDialogOpen = false;
         }
 
+        if (_accountHost?.Account.Current != accountGeneration)
+        {
+            return;
+        }
+
+        _accountSetupNotice = string.Empty;
         if (await Settings.SetUpAgainAsync())
         {
             SetUpAgainRequested?.Invoke(this, EventArgs.Empty);
+        }
+        else if (!fromAttention)
+        {
+            _accountSetupNotice = AccountSetupWords!.Failed;
+            DrawAccountLeave();
         }
     }
 
@@ -272,23 +351,22 @@ public sealed partial class SettingsView : UserControl
 
     private async void OnStartAtLoginToggled(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleSwitch toggle && Settings.IsLoaded)
+        if (sender is ToggleSwitch toggle && Settings.StartupControlsEnabled)
         {
             await Settings.SetStartAtLoginAsync(toggle.IsOn);
         }
     }
 
+    public string StartupEyebrow => MonitorShellCopy.Shell("desktop_eyebrow");
+    public string StartupTitle => MonitorShellCopy.Shell("desktop_title");
+    public string StartupRefresh => MonitorShellCopy.Shell("settings_refresh");
+    public string StartupRefreshName => MonitorShellCopy.Shell("settings_refresh_desktop");
+
+    private async void OnRefreshStartup(object sender, RoutedEventArgs e) => await Settings.RefreshStartupAsync();
+
     private async void OnConsentChanged(object sender, RoutedEventArgs e)
     {
         await Settings.SaveConsentAsync();
-    }
-
-    private async void OnProjectMode(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: ProjectSettingViewModel project })
-        {
-            await Settings.ToggleProjectAsync(project);
-        }
     }
 
     /// <summary>
@@ -377,54 +455,8 @@ public sealed partial class SettingsView : UserControl
         await Settings.ClearWitnessAsync();
     }
 
-    private async void OnBehaviorChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
-    {
-        if (!Settings.IsLoaded || Settings.IsBusy || double.IsNaN(args.NewValue))
-        {
-            return;
-        }
-
-        BehaviorSetting setting = sender.Name switch
-        {
-            "QuiescenceMinutes" => BehaviorSetting.QuiescenceMinutes,
-            "ApprovalHoldSeconds" => BehaviorSetting.ApprovalHoldSeconds,
-            "DigestHours" => BehaviorSetting.DigestHours,
-            _ => throw new InvalidOperationException("unknown behavior setting"),
-        };
-        await Settings.SaveBehaviorAsync(setting, args.NewValue);
-    }
-
-    /// <summary>
-    /// Going public.
-    /// </summary>
-    /// <remarks>
-    /// <para>The toggle does not claim anything. It opens the consent dialog,
-    /// which is where the handle is typed and the acknowledgement is given --
-    /// a contributor cannot meaningfully acknowledge "my handle becomes
-    /// public" and then be asked afterwards what the handle is.</para>
-    ///
-    /// <para>Abandoning the dialog puts the toggle back off. The toggle says
-    /// whether a handle is on the roster, and closing without claiming has put
-    /// none there; a toggle left on would be this window claiming a listing
-    /// that does not exist. A successful claim never reaches that line,
-    /// because the panel replaces the row the toggle lives in.</para>
-    ///
-    /// <para>Only the off-to-on edge opens anything. Putting the toggle back
-    /// re-enters this handler, and without the guard that second pass would
-    /// open the dialog again the moment the contributor declined it.</para>
-    /// </remarks>
-    private async void OnGoPublicToggled(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ToggleSwitch toggle || !toggle.IsOn)
-        {
-            return;
-        }
-
-        if (!await GoPublicDialog.RunAsync(XamlRoot, ViewModel))
-        {
-            toggle.IsOn = false;
-        }
-    }
+    private async void OnGoPublic(object sender, RoutedEventArgs e) =>
+        await GoPublicDialog.RunAsync(XamlRoot, ViewModel);
 
     private async void OnSaveProfile(object sender, RoutedEventArgs e)
     {

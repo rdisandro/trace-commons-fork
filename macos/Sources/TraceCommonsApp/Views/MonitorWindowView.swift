@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TCBridge
 import TCDesign
@@ -128,6 +129,49 @@ struct MonitorWindowView: View {
     /// The hosted Insights and Mission drafts screens' inputs (Home pages).
     let insightsStoreSelection: InsightsStoreSelection
     let missionDrafts: MissionDraftsModel
+
+    init(navigation: MainWindowNavigation, insightsStoreSelection: InsightsStoreSelection, missionDrafts: MissionDraftsModel) {
+        self.navigation = navigation
+        self.insightsStoreSelection = insightsStoreSelection
+        self.missionDrafts = missionDrafts
+        #if DEBUG
+        capture = nil
+        #endif
+    }
+
+    #if DEBUG
+    /// What the screenshot hook draws the whole window from (DEBUG only,
+    /// `DebugScreenshot.captureWindows`): stores already loaded from a
+    /// recorded sample set, and the tab and map view to show. The panes'
+    /// switches are the window's own `@AppStorage`, which the hook points
+    /// at a throwaway defaults suite (`defaultAppStorage`), never the
+    /// person's.
+    struct Capture {
+        let tab: Tab
+        let mapTab: MapTab
+        let traces: TracesStore
+        let home: HomeStore
+        let inference: InferenceStore
+        /// An empty Insights store of the hook's own, never the person's.
+        let insightsStore: InsightsStoreSelection
+    }
+
+    /// Set only by `init(capture:...)`; the window then never attaches the
+    /// live client.
+    let capture: Capture?
+
+    init(capture: Capture, navigation: MainWindowNavigation, missionDrafts: MissionDraftsModel) {
+        self.navigation = navigation
+        self.insightsStoreSelection = capture.insightsStore
+        self.missionDrafts = missionDrafts
+        self.capture = capture
+        _tab = SceneStorage(wrappedValue: capture.tab, "monitor.tab")
+        _mapTab = SceneStorage(wrappedValue: capture.mapTab, "monitor.mapTab")
+        _traces = State(initialValue: capture.traces)
+        _home = State(initialValue: capture.home)
+        _inference = State(initialValue: capture.inference)
+    }
+    #endif
 
     @EnvironmentObject private var model: AppModel
 
@@ -275,6 +319,9 @@ struct MonitorWindowView: View {
                     tracesPage: tracesPage,
                     hosted: { HomeTabView.hostedHeading($0, missionDrafts: missionDrafts) },
                     back: { homePage = .overview }, backToTraces: { tracesPage = .tree }),
+                onReturnToChat: model.chatMainExperienceEnabled
+                    ? { OpenMonitor.request(.chat(threadId: nil)) }
+                    : nil,
                 onSettings: {
                     navigation.requestSettings()
                     openWindow(id: WindowID.settings)
@@ -331,7 +378,12 @@ struct MonitorWindowView: View {
                             tracesPage = .history
                         },
                         openInsights: { tab = .insights },
-                        openSettings: { navigation.requestSettings(at: .consent) },
+                        // Records the section, then opens the Settings window,
+                        // as the gear and the Private AI tab's link do.
+                        openSettings: {
+                            navigation.requestSettings(at: .consent)
+                            openWindow(id: WindowID.settings)
+                        },
                         insightsStoreSelection: insightsStoreSelection, missionDrafts: missionDrafts,
                         missionsEnabled: model.missionsShown, inference: inference)
                 case .insights:
@@ -342,7 +394,10 @@ struct MonitorWindowView: View {
                                  openTraces: {
                                      tab = .traces
                                      tracesPage = .tree
-                                 })
+                                 }, openSkillsSettings: {
+                                     navigation.requestSettings(at: .insights)
+                                     openWindow(id: WindowID.settings)
+                                 }, isSkillsEnabled: model.featureIsEnabled("insights_skills"))
                 }
             } footer: {
                 // Shared over kept under the tree (#1146 `GraphFooter`).
@@ -443,6 +498,9 @@ struct MonitorWindowView: View {
         // The change of login's sheet (F10), raised from Settings'
         // Connection and Private AI sections, once for the window.
         .modifier(AccountLoginChangePresenter())
+        // The new-terms sheet, raised by Home's terms notice or the menu
+        // bar's row.
+        .modifier(TermsHoldPresenter())
         // Modals and confirmations raised anywhere in the window cover all
         // of it, Settings' sections' own included: the Settings modal sits
         // inside this host.
@@ -492,6 +550,10 @@ struct MonitorWindowView: View {
         // or start-up ends; with none, each store draws the core as down,
         // except while the daemon is still starting, when it is loading.
         .task(id: Attachment(model)) {
+            #if DEBUG
+            // A capture's stores are the sample set's, already loaded.
+            if capture != nil { return }
+            #endif
             let attachment = Attachment(model)
             let client = Self.sampleClient() ?? model.daemonData
             traces.attach(client, awaiting: attachment.awaiting)
@@ -503,6 +565,13 @@ struct MonitorWindowView: View {
             async let b: () = inference.run()
             async let c: () = home.run()
             _ = await (a, b, c)
+        }
+        // Only while Chat is the main window; with it off, closing the
+        // Monitor behaves as it did before Chat.
+        .background {
+            if model.chatMainExperienceEnabled {
+                MonitorCloseFocusProbe().frame(width: 0, height: 0).accessibilityHidden(true)
+            }
         }
     }
 
@@ -750,7 +819,7 @@ struct MonitorWindowView: View {
             // The store narrows the list (`consumePending`).
             tab = .traces
             tracesPage = .tree
-        case .settings:
+        case .chat, .settings:
             break
         }
     }
@@ -826,6 +895,7 @@ private struct MonitorMainPane<Content: View, Footer: View, Notices: View>: View
     @Binding var showsGraph: Bool
     /// Home's History or Missions trail; nil for no breadcrumb.
     let breadcrumb: [GlassCrumb]?
+    var onReturnToChat: (() -> Void)? = nil
     let onSettings: () -> Void
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
@@ -863,6 +933,11 @@ private struct MonitorMainPane<Content: View, Footer: View, Notices: View>: View
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: GlassTokens.Space.cardGap) {
                     HStack(spacing: Self.settingsGap) {
+                        if let onReturnToChat {
+                            Button(ChatWords.returnToChat, action: onReturnToChat)
+                                .buttonStyle(GlassButtonStyle(.glass, size: .inline))
+                                .accessibilityLabel(ChatWords.returnToChatAccessibility)
+                        }
                         // A staging build's label (spec S7, 4.8), in the
                         // core's word; production has none. Neutral, so it
                         // never reads as a decision waiting.
@@ -1218,5 +1293,55 @@ struct MonitorSettingsWindow: View {
                 openWindow(id: WindowID.settings)
                 dismiss()
             }
+    }
+}
+
+/// Observes `NSWindow.willCloseNotification` on the Monitor window: when
+/// Monitor closes while the app is active and not quitting, makes Chat key on
+/// the next run-loop turn (`GlassWindowFrame.onNextTurn`) if Chat is the
+/// frontmost visible titled window left. Another window in front (Settings,
+/// first run) keeps focus. Never reopens Chat if closed and never mutates
+/// frames during layout passes.
+private struct MonitorCloseFocusProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Probe() }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class Probe: NSView {
+        private var observers: WindowNotificationObservers?
+        private var terminating = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers = nil
+            guard let window else { return }
+            let closeToken = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: nil
+            ) { [weak self] note in
+                let closing = note.object as? NSWindow
+                MainActor.assumeIsolated { self?.handleClose(closing: closing) }
+            }
+            let termToken = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.terminating = true }
+            }
+            observers = WindowNotificationObservers(center: .default, tokens: [closeToken, termToken])
+        }
+
+        @MainActor
+        private func handleClose(closing: NSWindow?) {
+            guard !terminating, NSApp.isActive else { return }
+            GlassWindowFrame.onNextTurn {
+                guard NSApp.isActive else { return }
+                // `orderedWindows` is front to back.
+                guard let next = NSApp.orderedWindows.first(where: { candidate in
+                    candidate !== closing && candidate.isVisible && candidate.styleMask.contains(.titled)
+                }), let raw = next.identifier?.rawValue,
+                    raw == WindowID.chat || raw.hasPrefix("\(WindowID.chat)-")
+                else { return }
+                next.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 }

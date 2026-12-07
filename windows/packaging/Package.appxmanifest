@@ -5,7 +5,7 @@
   This manifest is NOT used by the default build. windows/src/TraceCommons.App
   still builds unpackaged (WindowsPackageType=None) unless TcPackaged=true is
   passed. Releases use the packaged flavour while the portable build remains
-  useful for compile checks and older Windows versions. See
+  useful for compile checks and as the zip download. See
   windows/packaging/README.md for why, and for the evidence behind the
   Publisher string below. It is not a guess, and it must not be edited
   casually: a Publisher that does not match the signing certificate's subject
@@ -17,10 +17,12 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
-  IgnorableNamespaces="uap rescap desktop desktop6">
+  IgnorableNamespaces="uap uap5 rescap desktop desktop4 desktop6">
 
   <Identity
     Name="Iqlusion.TraceCommons"
@@ -29,7 +31,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Near.ai</DisplayName>
+    <DisplayName>Near AI Gateway</DisplayName>
     <PublisherDisplayName>Iqlusion Inc</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
 
@@ -52,10 +54,11 @@
           through onboarding again after installing the MSIX.
 
       Disabling both requires the unvirtualizedResources restricted capability
-      declared below, and Windows 10 2004 (10.0.19041). That is why
-      TargetDeviceFamily's MinVersion is 19041 rather than the 17763 the
-      unpackaged build supports. The packaged flavour is therefore NOT a
-      superset of the zip; the zip remains the artifact with the wider reach.
+      declared below, and Windows 10 2004 (10.0.19041). TargetDeviceFamily's
+      MinVersion is 19041, the same floor as the app project's
+      TargetPlatformMinVersion since the owner's 2026-11-19 decision to
+      support Windows 10 22H2 and Windows 11 only, so the zip and the
+      package now reach the same machines.
     -->
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
     <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
@@ -72,7 +75,7 @@
   <Applications>
     <Application Id="App" Executable="TraceCommons.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Near.ai"
+        DisplayName="Near AI Gateway"
         Description="Review and contribute agent traces from this machine."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -89,7 +92,7 @@
         -->
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="tracecommons">
-            <uap:DisplayName>Near.ai invite</uap:DisplayName>
+            <uap:DisplayName>Near AI Gateway</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
 
@@ -106,8 +109,29 @@
           <desktop:StartupTask
             TaskId="TraceCommonsStartup"
             Enabled="false"
-            DisplayName="Near.ai" />
+            DisplayName="Near AI Gateway" />
         </desktop:Extension>
+      </Extensions>
+    </Application>
+
+    <!-- Windows Terminal has its own package identity. A console alias
+         activates the helper under Gateway's identity with stdio attached. -->
+    <Application Id="ManagedSessionHelper" Executable="near-ai.exe"
+                 EntryPoint="Windows.FullTrustApplication"
+                 desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements
+        DisplayName="Near AI Gateway"
+        Description="Near AI Gateway"
+        AppListEntry="none"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="near-ai-gateway-helper.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
       </Extensions>
     </Application>
   </Applications>

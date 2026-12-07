@@ -17,6 +17,10 @@ use serde::Deserialize;
 pub struct Status {
     #[serde(default)]
     pub logged_in: bool,
+    /// The machine-wide settlement estimate, while the daemon reports one
+    /// (Home's Not contributed dollar line).
+    #[serde(default)]
+    pub settlement_estimate: Option<SettlementEstimate>,
     #[serde(default)]
     pub tenant_id: Option<String>,
     /// CLI completion for the current enrollment, absent on older daemons.
@@ -28,6 +32,16 @@ pub struct Status {
     pub consent_scopes: Vec<String>,
     #[serde(default)]
     pub paused: bool,
+    /// New terms are owed: uploads wait until they are accepted again.
+    #[serde(default)]
+    pub terms_hold: bool,
+    /// The global override (#1173): `null`, or `{mode, since}` while one
+    /// is in force.
+    #[serde(default)]
+    pub contribution_override: Option<serde_json::Value>,
+    /// True when an `auto_upload` roll-up leaves some folders out (#1208).
+    #[serde(default)]
+    pub contribution_mode_partial: Option<bool>,
     #[serde(default)]
     pub queue_depth: u64,
     /// The daemon's unresolved decision count. Missing on older daemons;
@@ -101,6 +115,33 @@ pub struct Status {
     /// F10: the last NEAR AI sign-in was refused as another account.
     #[serde(default)]
     pub login_mismatch: bool,
+    /// The re-engagement state (`status.nudge`): only the menu-bar mark and
+    /// its words are read here, for the tray icon. Absent on a daemon older
+    /// than the block, which lights nothing.
+    #[serde(default)]
+    pub nudge: Option<Nudge>,
+}
+
+/// The parts of `status.nudge` the tray draws: the mark the core lit after
+/// its own mute and caps (`menu_bar_mark_enabled`, the cooldowns, the news
+/// window), and the core's words for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Nudge {
+    /// `news`, `ready`, `none` or `unknown`. Anything else draws nothing.
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// The lit mark's sentence and tooltip, present only while it is lit.
+    #[serde(default)]
+    pub mark_text: Option<NudgeMarkText>,
+}
+
+/// `status.nudge.mark_text`, the core's words (`nudge_render::MarkText`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct NudgeMarkText {
+    #[serde(default)]
+    pub accessibility: String,
+    #[serde(default)]
+    pub tooltip: String,
 }
 
 /// One rewording notice as the window draws it (K5).
@@ -180,6 +221,21 @@ pub struct WitnessCapacity {
 }
 
 impl Status {
+    /// Whether the health label is a fault to show: the Mac's
+    /// `model.health != nil`. A label whose own card is drawn below
+    /// (`witness-saturated`, the gate-held notice) is not.
+    pub fn unhealthy(&self) -> bool {
+        match self.health.last_error_label.as_deref() {
+            Some(label) => !self.label_shown_below(label),
+            None => false,
+        }
+    }
+
+    fn label_shown_below(&self, label: &str) -> bool {
+        (label == crate::copy::WITNESS_SATURATED_LABEL && self.witness_capacity_line().is_some())
+            || (label == crate::copy::GATE_HELD_LABEL && self.gate_held_notice().is_some())
+    }
+
     /// The health banner's lines, in order: the health label's own
     /// sentence, and sessions waiting on the witness.
     ///
@@ -193,9 +249,7 @@ impl Status {
         if let Some(label) = self.health.last_error_label.as_deref() {
             // And `automatic-contribution-held`, whose card names the folders
             // and says why, drawn beside the banner from its own object.
-            let shown_below = (label == crate::copy::WITNESS_SATURATED_LABEL && witness.is_some())
-                || (label == crate::copy::GATE_HELD_LABEL && self.gate_held_notice().is_some());
-            if !shown_below {
+            if !self.label_shown_below(label) {
                 lines.push(crate::copy::health_sentence(label).to_string());
             }
         }
@@ -294,6 +348,27 @@ pub struct Health {
     pub since: Option<String>,
 }
 
+/// A trace's credit estimate (`DaemonData.CreditEstimate`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct CreditEstimate {
+    #[serde(default)]
+    pub low: f64,
+    #[serde(default)]
+    pub high: f64,
+    #[serde(default)]
+    pub drawn: Option<bool>,
+}
+
+/// The daemon's machine-wide settlement estimate on `status`
+/// (`DaemonData.SettlementEstimate`): its finished lines only.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SettlementEstimate {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub share_text: Option<String>,
+}
+
 /// One queue entry, as `list_pending` and the `snapshot` event carry it.
 ///
 /// `project_key` and `path` are absent from the wire by design; they are
@@ -302,7 +377,7 @@ pub struct Health {
 /// `Default` is consistent with how it deserializes rather than an extra
 /// promise: every field but `entry_id` already carries `#[serde(default)]`,
 /// so an all-defaults value is exactly what an empty object decodes to.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct QueueEntry {
     pub entry_id: String,
     #[serde(default)]
@@ -343,12 +418,31 @@ pub struct QueueEntry {
     /// larger. Never label this one "would send".
     #[serde(default)]
     pub size_bytes: u64,
+    /// The credit the core estimates for this trace, and whether to draw
+    /// it (Home's Not contributed estimate sums only the drawn ones).
+    #[serde(default)]
+    pub credit_estimate: Option<CreditEstimate>,
     #[serde(default)]
     pub discovered_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the session itself started, when the daemon knew it. The
+    /// Traces map orders its folders by their newest waiting session, by
+    /// this first and `discovered_at` after (`monitor::traces_tree`).
+    #[serde(default)]
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub state: String,
     #[serde(default)]
     pub reason_label: Option<String>,
+    /// The second look's fixed reasons (`nothing-matched`, `looks-unsure`,
+    /// `trimmed-to-fit`); absent until scrubbed.
+    #[serde(default)]
+    pub second_look: Option<Vec<String>>,
+    /// The core's sentence for each `second_look` reason, index for index.
+    #[serde(default)]
+    pub second_look_lines: Option<Vec<String>>,
+    /// Spans the scrubber was unsure about; absent until scrubbed, never 0.
+    #[serde(default)]
+    pub unsure_spans: Option<u64>,
     /// How many delegated subagent transcripts this entry's session covers,
     /// and how many were left out because the conversation exceeded the
     /// source's raw byte budget.
@@ -663,6 +757,10 @@ pub struct ApproveResult {
     /// both draw nothing without this shell branching on the count.
     #[serde(default)]
     pub excluded_ineligible: Option<u64>,
+    /// How many pending entries a group selector left out because they are
+    /// held for a person's review. Absent on a single-entry call.
+    #[serde(default)]
+    pub excluded_held: Option<u64>,
 }
 
 /// One entry `approve` could not send, from the `skipped` list in its
@@ -780,6 +878,15 @@ pub struct Project {
     /// contributor should read.
     #[serde(default)]
     pub is_unresolved_bucket: bool,
+    /// The modes the daemon would set for this project (`offerable_modes`),
+    /// wire values. Absent from an older daemon, which then offers what the
+    /// row itself allows (`first_run::rules::offerable_modes`).
+    #[serde(default)]
+    pub offerable_modes: Option<Vec<String>>,
+    /// The folder's own rule (`folder_mode`), when it has one; `mode` is
+    /// what the daemon applies after any override.
+    #[serde(default)]
+    pub folder_mode: Option<String>,
     /// How many of this project's sessions are waiting. Always present.
     #[serde(default)]
     pub pending_count: u64,
@@ -817,6 +924,11 @@ pub struct HistoryRecord {
     pub submission_id: String,
     #[serde(default)]
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The tool the session came from, when the daemon says. Read only to
+    /// count one tool's contributions in the Traces graph; absent, the
+    /// record counts under no tool.
+    #[serde(default)]
+    pub source: Option<String>,
     /// The opaque project id, for grouping history the same way the queue
     /// groups: on identity rather than on a display name.
     ///
@@ -840,6 +952,10 @@ pub struct HistoryRecord {
     /// address".
     #[serde(default)]
     pub explanations: Vec<String>,
+    /// The row belongs to an account this device used before. The current
+    /// account cannot withdraw it, and the daemon refuses it.
+    #[serde(default)]
+    pub previous_account: bool,
 }
 
 /// `history_rollup`.
@@ -901,11 +1017,7 @@ pub struct Settings {
     #[serde(default)]
     pub digest_interval_secs: u64,
     #[serde(default)]
-    pub approval_hold_secs: u64,
-    #[serde(default)]
     pub local_notifications: bool,
-    #[serde(default)]
-    pub near_ai_configured: bool,
     /// `watch`, `off` or `unset`, per source.
     ///
     /// `get_settings` also sends `claude_root_configured` /
@@ -924,6 +1036,13 @@ pub struct Settings {
     pub gemini_source_mode: String,
     #[serde(default)]
     pub cline_source_mode: String,
+    /// OpenCode's, which the Traces map reads beside the other four
+    /// (`monitor::traces_tree`). Absent on an older daemon, which reads as
+    /// unset, as the Mac's does.
+    #[serde(default)]
+    pub opencode_source_mode: String,
+    #[serde(default)]
+    pub antigravity_source_mode: String,
     /// The local proxy declaration as the daemon holds it. Absent means
     /// off -- there is no conventional fallback for a local service, so
     /// unlike a source root there is no third state.
@@ -968,7 +1087,7 @@ pub struct Settings {
 /// deliberately not parsed into an enum here: a label a later daemon grows
 /// would then have to be spelled in this shell before it could be shown, and
 /// the shared table already answers an unknown label safely.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct PrivateInferenceState {
     #[serde(default)]
     pub state: String,
@@ -1010,6 +1129,11 @@ pub struct NearAiBalance {
     pub spend_limit_nanos: Option<i64>,
     #[serde(default)]
     pub total_spent_nanos: Option<i64>,
+    /// Everything received into the account so far, by the daemon's count.
+    /// Home marks NEAR AI credit arriving only when this grows
+    /// (`ui::hero_art::arrival`): the balance also moves with spending.
+    #[serde(default)]
+    pub received_total_nanos: Option<i64>,
     /// The DAEMON'S clock at the moment the service answered, RFC 3339 --
     /// not the service's own `updated_at`. What a shell may say with it is
     /// how long ago the question was put, and nothing about bookkeeping.
@@ -1197,6 +1321,39 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// A byte count as the Mac's `ByteCountFormatter` draws it with
+/// `countStyle: .file`: decimal units (1 KB is 1,000 bytes).
+/// Whole kilobytes, one decimal of a megabyte, two of a gigabyte and up,
+/// with trailing zeros dropped; a figure that rounds to 1,000 of a unit
+/// moves to the next one ("1 MB", not "1000 KB").
+pub fn file_bytes(bytes: u64) -> String {
+    // Under a kilobyte the shell keeps its own "{bytes} bytes": the Mac's
+    // "Zero KB" and "1 byte" are words the core does not carry, and a
+    // shell may not author them (`tests/shell_wording.rs`).
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    const UNITS: [(&str, i32); 4] = [("KB", 0), ("MB", 1), ("GB", 2), ("TB", 2)];
+    let mut value = bytes as f64 / 1000.0;
+    let mut at = 0;
+    let round = |value: f64, places: i32| {
+        let scale = 10f64.powi(places);
+        (value * scale).round() / scale
+    };
+    while at + 1 < UNITS.len() && round(value, UNITS[at].1) >= 1000.0 {
+        value /= 1000.0;
+        at += 1;
+    }
+    let (unit, places) = UNITS[at];
+    let text = format!("{:.*}", places as usize, round(value, places));
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
+    format!("{text} {unit}")
+}
+
 /// "3 hours ago", for a queue row. Never an absolute timestamp: a
 /// contributor placing a session in their own day thinks in elapsed time.
 pub fn human_when(then: Option<chrono::DateTime<chrono::Utc>>) -> String {
@@ -1214,9 +1371,164 @@ pub fn human_when(then: Option<chrono::DateTime<chrono::Utc>>) -> String {
     }
 }
 
+/// `tool_destinations`, the parts the Traces map reads.
+///
+/// `tools` carries no default: a reply without it is not a reply this
+/// shell can read, and the map then draws as if the call had failed, which
+/// opens nothing (`monitor::map_scene::CommonsGate`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct ToolDestinations {
+    /// The Private AI destination's state label.
+    #[serde(default)]
+    pub private_ai: Option<String>,
+    /// `witness`, `local`, `witness_refusing`, `not_enrolled` or
+    /// `settings_unreadable`.
+    #[serde(default)]
+    pub sessions_route: Option<String>,
+    pub tools: Vec<ToolDestination>,
+    /// Managed configuration, never evidence of a call or a contribution.
+    #[serde(default)]
+    pub managed_sessions: Option<Vec<ManagedMapSession>>,
+    /// The core's words for `managed_sessions`, keyed as the daemon keys
+    /// them.
+    #[serde(default)]
+    pub managed_copy: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// One `tool_destinations.tools[]` row.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct ToolDestination {
+    pub tool: String,
+    #[serde(default)]
+    pub sessions: Option<SessionRoute>,
+    #[serde(default)]
+    pub counts: Option<ToolCounts>,
+    /// Absent on an older daemon, or for a tool with no executable probe.
+    #[serde(default)]
+    pub installed: Option<bool>,
+}
+
+/// Where a tool's sessions go: `watch` is `watched`, `off` or
+/// `not_watched`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct SessionRoute {
+    pub watch: String,
+    #[serde(default)]
+    pub to: Vec<String>,
+}
+
+/// A tool's counts for the window; `None` is unread, never zero.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct ToolCounts {
+    #[serde(default)]
+    pub sessions: Option<u64>,
+}
+
+/// One `tool_destinations.managed_sessions[]` row.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct ManagedMapSession {
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub collection_state: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+impl ManagedMapSession {
+    /// The source name the queue uses for this row's tool.
+    pub fn source(&self) -> &str {
+        if self.tool == "claude" {
+            "claude-code"
+        } else {
+            &self.tool
+        }
+    }
+
+    /// The row's line, in the core's words: provider, model, state and
+    /// collection, the ones the core named.
+    pub fn detail(&self, copy: &std::collections::BTreeMap<String, String>) -> String {
+        const STATES: [&str; 5] = ["starting", "running", "exited", "failed", "unknown"];
+        let state = if STATES.contains(&self.state.as_str()) {
+            self.state.as_str()
+        } else {
+            "unknown"
+        };
+        [
+            copy.get(&format!("provider_{}", self.provider)).cloned(),
+            self.model.clone(),
+            copy.get(&format!("state_{state}")).cloned(),
+            copy.get(&format!("collection_{}", self.collection_state))
+                .cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+    }
+}
+
+/// The `status` fields the Traces map's commons gate reads, each `None`
+/// when the daemon did not send it. [`Status`] defaults these to the
+/// answer that reads as "nothing stops a flow", which a gate must never
+/// take from a missing field: a missing signal never draws a flow.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct GateStatus {
+    #[serde(default)]
+    pub paused: Option<bool>,
+    #[serde(default)]
+    pub logged_in: Option<bool>,
+    #[serde(default)]
+    pub automatic_contribution_held: Option<HeldSessions>,
+    #[serde(default)]
+    pub grant_voids: Option<Vec<serde_json::Value>>,
+    /// The Private AI destination's state, which the Private AI map's
+    /// credential falls back to when `tool_destinations` does not say.
+    #[serde(default)]
+    pub private_inference_state: Option<PrivateInferenceState>,
+}
+
+/// `status.automatic_contribution_held`'s count.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct HeldSessions {
+    #[serde(default)]
+    pub held_sessions: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Mac's `ByteCountFormatter.string(fromByteCount:countStyle: .file)`,
+    /// as a Swift probe printed it on macOS for each count. Its "Zero KB"
+    /// and "1 byte" are left out: see `file_bytes`.
+    #[test]
+    fn file_bytes_is_the_macs_file_count_style() {
+        for (bytes, mac) in [
+            (2, "2 bytes"),
+            (999, "999 bytes"),
+            (1_000, "1 KB"),
+            (1_499, "1 KB"),
+            (1_500, "2 KB"),
+            (148_480, "148 KB"),
+            (144_384, "144 KB"),
+            (999_499, "999 KB"),
+            (999_500, "1 MB"),
+            (1_000_000, "1 MB"),
+            (1_049_999, "1 MB"),
+            (1_050_000, "1.1 MB"),
+            (1_500_000, "1.5 MB"),
+            (12_345_678, "12.3 MB"),
+            (123_456_789, "123.5 MB"),
+            (1_234_567_890, "1.23 GB"),
+        ] {
+            assert_eq!(file_bytes(bytes), mac, "{bytes} bytes");
+        }
+    }
 
     /// #1836 F1: the account status is the core's, for both reasons, with
     /// the Private AI line only while a NEAR AI login is stored.
@@ -1349,6 +1661,47 @@ mod tests {
             .expect("status decodes");
         assert!(old.arming_rewording_notices().is_empty());
         assert!(old.gate_held_notice().is_none());
+    }
+
+    /// The Mac's `model.health != nil`: a label whose own card is drawn
+    /// (`witness-saturated` with sessions waiting, the held gate) is not a
+    /// fault, so the tray's strip stays live; any other label is.
+    #[test]
+    fn a_label_with_its_own_card_is_not_unhealthy() {
+        let status = |value: serde_json::Value| -> Status {
+            serde_json::from_value(value).expect("status decodes")
+        };
+        let witness = |waiting: u64| {
+            status(serde_json::json!({
+                "logged_in": true,
+                "health": { "last_error_label": "witness-saturated", "since": null },
+                "witness_capacity": { "waiting_sessions": waiting },
+            }))
+        };
+        assert!(!witness(3).unhealthy(), "the witness line says it");
+        assert!(
+            witness(0).unhealthy(),
+            "no line below: the label is the fault"
+        );
+        let held = |held_sessions: u64| {
+            status(serde_json::json!({
+                "logged_in": true,
+                "health": { "last_error_label": "automatic-contribution-held", "since": null },
+                "automatic_contribution_held": { "held_sessions": held_sessions,
+                    "reasons": ["admission-evidence-is-per-session"],
+                    "projects": [{ "project_id": "p", "project_label": "api",
+                        "held_sessions": held_sessions }] },
+            }))
+        };
+        assert!(!held(2).unhealthy(), "the held card says it");
+        assert!(
+            status(serde_json::json!({
+                "logged_in": true,
+                "health": { "last_error_label": "token-expired", "since": null },
+            }))
+            .unhealthy()
+        );
+        assert!(!status(serde_json::json!({ "logged_in": true })).unhealthy());
     }
 
     /// The held notice is the core's, and the bare label steps aside for

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import TCBridge
 import TCDesign
@@ -42,6 +43,7 @@ struct MenuBarGlassPanel: View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
             topRow
             privateAI
+            termsHoldRow
             nudgeRow
             settlementRow
             graph
@@ -145,7 +147,8 @@ struct MenuBarGlassPanel: View {
             }
             GlassBarGraph(
                 MenuPanelData.bars(buckets, words: MonitorShellWords.graphWords),
-                scaleFloor: 5, compact: true, paused: model.status.paused, hovered: $hovered)
+                scaleFloor: 5, compact: true, paused: model.status.paused || model.status.termsHold,
+                hovered: $hovered)
                 .frame(height: EdgeRailGraph.height)
         }
     }
@@ -158,6 +161,30 @@ struct MenuBarGlassPanel: View {
     private var glance: some View {
         if let glance = MenuPanelData.glanceToDraw(store.glance, stale: store.stale) {
             InsightsGlanceCard(glance: glance) { open(.inference) }
+        }
+    }
+
+    // MARK: The terms hold row
+
+    /// New Terms of Service are owed: uploads are held until the person
+    /// accepts (spec section 5). Above the nudge row; opens the window on
+    /// Home with the terms sheet up.
+    @ViewBuilder
+    private var termsHoldRow: some View {
+        if let hold = model.termsHold {
+            Button {
+                model.reviewNewTermsFromMenu()
+            } label: {
+                HStack {
+                    Text(hold.menuRow)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").glassGlyph(10, weight: .semibold)
+                }
+            }
+            .buttonStyle(GlassMenuRowStyle())
+            .padding(.vertical, -GlassTokens.Space.s2)
         }
     }
 
@@ -617,46 +644,140 @@ protocol HostingWindowSizing: AnyObject {
 extension NSHostingView: HostingWindowSizing {}
 
 
+/// Narrow equatable projection of `AppModel` for the always-visible
+/// `MenuBarExtra` label (`Launcher` and `MenuBarStripLabel`).
+///
+/// Observing `AppModel` directly re-evaluates the menu-bar label on every
+/// daemon poll, queue update, or inference event, which dirties the status
+/// bar item in WindowServer even when the rendered strip is unchanged.
+/// This projection publishes only when a field the menu-bar strip or launch
+/// router actually reads changes.
+@MainActor
+final class MenuBarLabelModel: ObservableObject {
+    struct Snapshot: Equatable {
+        let launchOpening: LaunchRouting.LaunchOpening
+        let onboardingKnown: Bool
+        /// Whether Chat-or-Monitor is known (`AppModel.launchChatPrimary`), so
+        /// a held request does not open the Monitor before the flags say.
+        let chatPrimaryKnown: Bool
+        let creditArrivalCount: Int
+        let available: Bool
+        let decisionsOwed: Int?
+        let unhealthy: Bool
+        let paused: Bool
+        let statusAnswered: Bool
+        let liveDataID: ObjectIdentifier?
+
+        @MainActor
+        static func of(_ model: AppModel) -> Self {
+            Self(
+                launchOpening: model.launchOpening,
+                onboardingKnown: model.onboardingKnown,
+                chatPrimaryKnown: model.launchChatPrimary != nil,
+                creditArrivalCount: model.creditArrivalCount,
+                available: model.startup == .running,
+                decisionsOwed: model.decisionsOwed,
+                unhealthy: model.health != nil,
+                paused: model.status.paused,
+                statusAnswered: model.status.answered || model.statusReadFailed,
+                liveDataID: model.liveData.map(ObjectIdentifier.init)
+            )
+        }
+    }
+
+    @Published private(set) var snapshot: Snapshot
+    private let model: AppModel
+    private var watch: AnyCancellable?
+
+    init(model: AppModel) {
+        self.model = model
+        self.snapshot = Snapshot.of(model)
+        self.watch = model.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let next = Snapshot.of(self.model)
+                if next != self.snapshot {
+                    self.snapshot = next
+                }
+            }
+        }
+    }
+}
+
 /// The menu-bar item in the glass system: the NEAR AI mark and the last 24
 /// hours as paired up-and-down bars (`GlassMenuBarStrip`), with the
-/// decisions-owed badge. Trace bars grey while paused.
+/// decisions-owed badge. Trace bars grey while paused; no graph until traces
+/// recur over several days (`MenuPanelStore.stripShowsGraph`), and none
+/// while its span has no bar to draw.
 struct MenuBarStripLabel: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     let store: MenuPanelStore
+    @StateObject private var labelModel: MenuBarLabelModel
     @Environment(\.displayScale) private var displayScale
+    /// The last strip drawn, reused while what it draws is unchanged.
+    @State private var cache = MenuBarStripImageCache()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(BalanceArrival.IconAnimation.preferenceKey) private var creditIconAnimationOn = true
+    /// Elapsed seconds into an active credit-arrival burst, or nil at rest.
+    @State private var creditBurst: Double?
+
+    init(model: AppModel, store: MenuPanelStore) {
+        self.model = model
+        self.store = store
+        _labelModel = StateObject(wrappedValue: MenuBarLabelModel(model: model))
+    }
 
     var body: some View {
-        let available = model.startup == .running && !store.stale
-        // The strip draws the columns, so it is unavailable when either read
-        // behind them did not answer, never the last bars as current.
-        let condition = MenuPanelStatus.condition(
-            decisionsOwed: model.decisionsOwed, unhealthy: model.health != nil,
-            paused: model.status.paused, available: model.startup == .running,
-            stale: store.stale || !store.columnsCurrent,
-            // A failed read has answered: that is unknown, not loading.
-            statusAnswered: model.status.answered || model.statusReadFailed)
-        let badge = MenuPanelStatus.badge(model.decisionsOwed)
+        let snap = labelModel.snapshot
+        let available = snap.available && !store.stale
+        let inputs = MenuBarStripInputs.of(
+            snapshot: snap, store: store, scale: displayScale, creditBurst: creditBurst)
         // The mark's words, only while the strip draws the mark: the badge
         // and condition come from a different read than the nudge, and a
-        // ring or halo the strip hid is never spoken or shown as a tooltip.
+        // news dot or halo the strip hid is never spoken or shown as a tooltip.
         let words = MenuPanelStatus.markWords(
-            store.status?.nudge, available: available, badge: badge, condition: condition)
-        Image(nsImage: rendered(
-            condition: condition, badge: badge,
-            mark: MenuPanelStatus.mark(store.status?.nudge, available: available)))
+            store.status?.nudge, available: available, badge: inputs.badge, condition: inputs.condition)
+        Image(nsImage: cache.image(for: inputs, render: Self.rendered))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(MenuPanelStatus.markAccessibility(
                 base: MenuBarStatus.accessibilityLabel(
-                    decisionsOwed: model.decisionsOwed, unhealthy: model.health != nil,
-                    paused: model.status.paused, available: model.startup == .running),
+                    decisionsOwed: snap.decisionsOwed, unhealthy: snap.unhealthy,
+                    paused: snap.paused, available: snap.available),
                 words: words))
             // The drawn mark's tooltip clause, in the core's words.
             .help(MenuPanelStatus.markTooltip(words))
             // The label is always alive, so it owns the subscription: the
             // app's live client, re-attached whenever the daemon restarts.
-            .task(id: model.liveData.map(ObjectIdentifier.init)) {
+            .task(id: snap.liveDataID) {
                 store.attach(model.daemonData, configDirectory: model.configDirectory)
                 await store.run()
+            }
+            // Gold gleam and mini coin burst across the strip whenever credits
+            // arrive live during this session.
+            .task(id: snap.creditArrivalCount) {
+                guard snap.creditArrivalCount > 0, creditIconAnimationOn else {
+                    creditBurst = nil
+                    return
+                }
+                let wait = reduceMotion
+                    ? BalanceArrival.IconAnimation.reduceMotionHold
+                    : BalanceArrival.IconAnimation.frameInterval
+                for elapsed in BalanceArrival.IconAnimation.frameTimes(reduceMotion: reduceMotion) {
+                    guard creditIconAnimationOn else {
+                        creditBurst = nil
+                        return
+                    }
+                    creditBurst = elapsed
+                    try? await Task.sleep(for: wait)
+                    guard !Task.isCancelled else {
+                        creditBurst = nil
+                        return
+                    }
+                }
+                creditBurst = nil
+            }
+            .onChange(of: creditIconAnimationOn) { _, on in
+                if !on { creditBurst = nil }
             }
     }
 
@@ -670,24 +791,85 @@ struct MenuBarStripLabel: View {
     /// The condition, badge and nudge mark are the ones `body` speaks, so
     /// the drawn mark and its words never disagree.
     @MainActor
-    private func rendered(
-        condition: GlassMenuBarStrip.Condition, badge: Int?, mark: GlassMenuBarStrip.Mark
-    ) -> NSImage {
-        let traces = store.stripTraces
-        let privateAI = store.stripPrivateAI
+    static func rendered(_ inputs: MenuBarStripInputs) -> NSImage {
         func render(_ scheme: ColorScheme) -> NSImage {
             let renderer = ImageRenderer(content: GlassMenuBarStrip(
-                traces: traces,
-                privateAI: privateAI,
-                condition: condition,
-                badge: badge,
-                mark: mark)
+                traces: inputs.traces,
+                privateAI: inputs.privateAI,
+                condition: inputs.condition,
+                badge: inputs.badge,
+                mark: inputs.mark,
+                graph: inputs.graph,
+                creditBurst: inputs.creditBurst)
                 .padding(.trailing, GlassMenuBarStrip.haloReach)
                 .environment(\.colorScheme, scheme))
-            renderer.scale = displayScale
+            renderer.scale = inputs.scale
             return renderer.nsImage ?? NSImage()
         }
         return MenuBarItemImage.adaptive(dark: render(.dark), light: render(.light))
+    }
+}
+
+/// Everything the menu-bar strip draws. Equal inputs draw the same bitmap.
+/// The clock can change both the day columns and whether traces still
+/// recur over enough recent days; either invalidates the bitmap.
+struct MenuBarStripInputs: Equatable {
+    let traces: [GlassDayColumn]
+    let privateAI: [GlassDayColumn]?
+    let condition: GlassMenuBarStrip.Condition
+    let badge: Int?
+    let mark: GlassMenuBarStrip.Mark
+    let scale: CGFloat
+    /// Whether the graph may be drawn: only once traces recur over several
+    /// days. The strip still draws none without a bar.
+    let graph: Bool
+    /// Elapsed seconds into an active credit-arrival burst, or nil at rest.
+    var creditBurst: Double? = nil
+
+    @MainActor
+    static func of(
+        model: AppModel, store: MenuPanelStore, scale: CGFloat, creditBurst: Double? = nil
+    ) -> MenuBarStripInputs {
+        of(snapshot: MenuBarLabelModel.Snapshot.of(model), store: store, scale: scale, creditBurst: creditBurst)
+    }
+
+    @MainActor
+    static func of(
+        snapshot: MenuBarLabelModel.Snapshot, store: MenuPanelStore, scale: CGFloat, creditBurst: Double? = nil
+    ) -> MenuBarStripInputs {
+        let available = snapshot.available && !store.stale
+        // The strip draws the columns, so it is unavailable when either read
+        // behind them did not answer, never the last bars as current.
+        let condition = MenuPanelStatus.condition(
+            decisionsOwed: snapshot.decisionsOwed, unhealthy: snapshot.unhealthy,
+            paused: snapshot.paused, available: snapshot.available,
+            stale: store.stale || !store.columnsCurrent,
+            // A failed read has answered: that is unknown, not loading.
+            statusAnswered: snapshot.statusAnswered)
+        return MenuBarStripInputs(
+            traces: store.stripTraces,
+            privateAI: store.stripPrivateAI,
+            condition: condition,
+            badge: MenuPanelStatus.badge(snapshot.decisionsOwed),
+            mark: MenuPanelStatus.mark(store.status?.nudge, available: available),
+            scale: scale,
+            graph: store.stripShowsGraph,
+            creditBurst: creditBurst)
+    }
+}
+
+/// The last strip drawn and what it was drawn from.
+@MainActor
+final class MenuBarStripImageCache {
+    private var last: (inputs: MenuBarStripInputs, image: NSImage)?
+
+    /// The image for `inputs`: the last one when they are unchanged, so the
+    /// status item keeps the same image, else a new one from `render`.
+    func image(for inputs: MenuBarStripInputs, render: (MenuBarStripInputs) -> NSImage) -> NSImage {
+        if let last, last.inputs == inputs { return last.image }
+        let image = render(inputs)
+        last = (inputs, image)
+        return image
     }
 }
 

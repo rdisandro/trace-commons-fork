@@ -347,6 +347,8 @@ char*       tc_settings_ranges_json(void);
  * string; free it with tc_string_free. NULL only on a caught panic.
  */
 char*       tc_build_channel_json(void);
+/* Immutable feature profile; free with tc_string_free. */
+char*       tc_feature_profile_json(void);
 
 /* The command-line tool's state for the app at bundle_path, as a JSON
  * object:
@@ -379,6 +381,12 @@ char*       tc_channel_mismatch_line(void);
  * on a caught panic.
  */
 char*       tc_channel_window_label(void);
+
+/* The app's name (brand.rs APP_NAME), for a shell that titles a window the
+ * system names it by. Returns an owned string; free it with tc_string_free.
+ * NULL only on a caught panic.
+ */
+char*       tc_app_name(void);
 
 /* The state directory the core would pick, so a shell that chooses its own
  * directory still gets the core's refusal of the other channel's.
@@ -1880,6 +1888,17 @@ char*       tc_certificate_detail_copy(void);
  */
 char*       tc_session_notification_copy(void);
 
+/* What a shell says when something outside the daemon fails: the clipboard
+ * would not take a copy (clipboard_failed), or the background service did not
+ * start for a reason other than another copy holding its lock
+ * (daemon_start_failed). Approved by the owner 2026-11-22.
+ *
+ * Needs no handle, because it is needed exactly when no daemon is there to
+ * send a copy table. Returns an owned JSON object with those two keys; free it
+ * with tc_string_free. NULL only on a caught panic.
+ */
+char*       tc_shell_failure_copy(void);
+
 /* What a disclosure surface says when tc_route_disclosure_copy answers NULL:
  * title, panel and session. Owned JSON; free it with tc_string_free. NULL only on a
  * caught panic.
@@ -2186,6 +2205,19 @@ char*       tc_onboarding_copy(void);
  */
 char*       tc_first_run_copy_json(void);
 
+/* The published Terms of Service, fetched from the Trace Commons site
+ * (terms::fetch_published_blocking): {"document": <TermsDocument>,
+ * "content_sha256": "<64 lowercase hex of the exact bytes served>"}. HTTPS to
+ * the document's own host only, no redirects, no credential. Needs no daemon
+ * and no state directory. Blocks up to the fetch timeouts: call it off the UI
+ * thread. Returns an OWNED string; free with tc_string_free. On failure
+ * returns NULL and, when err is non-NULL, sets *err to an OWNED label (free
+ * with tc_string_free): terms-unavailable, terms-host-refused,
+ * terms-too-large, terms-malformed, terms-schema-unknown,
+ * terms-version-invalid, terms-empty, terms-link-refused, or panic.
+ */
+char*       tc_terms_document_json(char** err);
+
 /* The first run's Traces line under the count, worded by the core
  * (first_run_copy::traces_estimate_line). `request` is a JSON object:
  * {"traces": <found>, "earns_credit": <bool>}, each optional; older shells'
@@ -2479,6 +2511,10 @@ uint64_t    tc_subscribe_with_accepts(tc_handle*, const char* accepts_json, void
  * freeing ctx. Clear or note the prior tc_last_error value first so a
  * leftover error is not mistaken for this one.
  */
+/* Attached handles also disable cloned reader sinks and drain active callbacks;
+ * calling from an attached callback is refused with the same context label.
+ * A refused attached unsubscribe still stops delivery to ctx, but ctx must stay
+ * valid until a retry from a plain thread succeeds. */
 void        tc_unsubscribe(tc_handle*, uint64_t token);
 
 /* Preview. Reads the session file and runs the real redaction pipeline.
@@ -2722,6 +2758,12 @@ char*       tc_monitor_traces_copy_json(void);
  */
 char*       tc_monitor_screens_copy_json(void);
 
+/* The Windows app's own words (preview_copy::windows_words_copy), as a JSON
+ * object: Settings' credit-arrival switch naming the taskbar and tray.
+ * Free with tc_string_free. NULL only on a caught panic.
+ */
+char*       tc_windows_words_copy_json(void);
+
 /* The compiled default Private AI campaign, as JSON. Free with tc_string_free. */
 char*       tc_private_ai_campaign_json(void);
 
@@ -2731,6 +2773,21 @@ char*       tc_private_ai_campaign_json(void);
  * sections' sentences. NULL only on a caught panic.
  */
 char*       tc_shell_words_copy_json(void);
+
+/* Gateway Chat words (chat_copy::chat_copy), as a JSON object of ChatCopy's
+ * fields. Gateway Chat RPCs (`chat_get_thread`, `chat_send_message`) and
+ * opted-in `chat_stream_delta` events carry local chat text over `tc_call` /
+ * `tc_subscribe_with_accepts` within the local 0700 socket / in-process FFI
+ * boundary only; chat text is never logged, audited, or broadcast to non-chat
+ * subscribers. Free with tc_string_free. NULL only on a caught panic.
+ */
+char*       tc_chat_copy_json(void);
+
+/* 1-line composer tier disclosure for "near_ai" | "external" | "incognito"
+ * (unknown/NULL/non-UTF-8 fails closed to the "incognito" line, which claims
+ * the least). Free with tc_string_free. NULL only on a caught panic.
+ */
+char*       tc_chat_tier_disclosure_line(const char* tier);
 
 /* The grant screens' words for one disclosure the daemon chose and named
  * (consent_copy::automatic_grant_copy_named): an armed folder's list_projects
@@ -2763,6 +2820,13 @@ char*       tc_payout_link_copy_json(void);
  * {n}, {date} or {amount}. NULL only on a caught panic.
  */
 char*       tc_referral_copy_json(void);
+
+/* The Settings window's General words the Mac spells in Swift
+ * (settings_general_copy::settings_general_copy): general, appearance,
+ * light, dark and system, every one but appearance a draft for owner review.
+ * NULL only on a caught panic.
+ */
+char*       tc_settings_general_copy_json(void);
 
 /* A typed referral code as it is shown, TC-XXXXX-XXXXX, read the way the
  * daemon reads it before sending one. NULL for text that is not a code, a
@@ -2805,25 +2869,19 @@ char*       tc_sent_traces_training_copy_json(void);
  */
 char*       tc_automatic_contribution_copy_json(const char* config_dir);
 
-/* The quit prompt true for the process holding handle (quit_copy::
- * quit_prompt): {role, title, body, confirm, cancel}. The role is read off
- * the handle: hosting for a daemon run in this process, attached for one
- * another process runs, unavailable for NULL, a handle that is not live, or
- * a stopped daemon. NULL only on a caught panic.
+/* The quit prompt for what quitting would stop (quit_copy::quit_prompt):
+ * {title, body, confirm, cancel}, body one sentence. stops_compute and
+ * stops_private_ai are boolean (0/nonzero). A shell quits without asking
+ * when both are 0 and does not call this; called that way it returns NULL.
+ * Otherwise NULL only on a caught panic, which refuses the quit.
  */
-char*       tc_quit_prompt_json(const tc_handle* handle);
+char*       tc_quit_reason_prompt_json(int32_t stops_compute, int32_t stops_private_ai);
 
 /* The withdrawal confirmation for a trace whose reach this machine cannot
  * know (withdraw::confirmation_prompt_unknown), paragraphs separated by a
  * blank line. NULL only on a caught panic.
  */
 char*       tc_withdrawal_confirmation_prompt_text(void);
-
-/* The extra privacy scan's words (privacy_scan_copy::privacy_scan_copy), for
- * onboarding's scan screen and the near-ai-notice recovery prompt. NULL only
- * on a caught panic.
- */
-char*       tc_privacy_scan_copy_json(void);
 
 /* ------------------------------------------------------------------------
  * K5 (#1173): the disclosure bundle and the Flow 1 decisions, which were

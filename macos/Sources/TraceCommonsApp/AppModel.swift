@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import CryptoKit
 import Foundation
@@ -12,6 +13,16 @@ import TCShellCore
 /// back before touching any published property.
 @MainActor
 final class AppModel: ObservableObject {
+    @Published var featureFlags: FeatureFlagSnapshot?
+    /// Whether this daemon's first flag read has answered (or failed), or
+    /// `LaunchRouting.coreAnswerDeadline` has passed since it started. Until
+    /// then the launch cannot tell Chat-primary from the Monitor default, and
+    /// waits (`launchOpening`).
+    @Published var featureFlagsSettled = false
+    var featureFlagSettleDeadline: Task<Void, Never>?
+    var featureFlagReadGeneration: UInt64 = 0
+    private var featureFlagWake: AnyCancellable?
+    var featureFlagClient: DaemonClient? { client }
     @Published var managedSnapshot: ManagedSnapshot? {
         didSet { if let copy = managedSnapshot?.copy { managedCopy = copy } }
     }
@@ -58,6 +69,13 @@ final class AppModel: ObservableObject {
             let catalogue = try? client.managedModelCatalogue(tool: tool, cacheOnly: cacheOnly)
             await MainActor.run { done(catalogue) }
         }
+    }
+
+    /// The Desktop form owns this controller and its temporary preset;
+    /// no Desktop credentials are published or cached in AppModel.
+    func makeClaudeDesktopSetup() -> ClaudeDesktopSetupModel? {
+        guard featureIsEnabled(ClaudeDesktopSetupModel.featureID), let client else { return nil }
+        return ClaudeDesktopSetupModel(client: client, features: self)
     }
 
     /// Read or reset one folder/agent profile without choosing an account.
@@ -134,9 +152,12 @@ final class AppModel: ObservableObject {
 
     /// Only a named tool and setup action cross the RPC boundary. Setup needs
     /// no sign-in, managed account, profile, session, or working directory.
+    /// Red Team only installs: the daemon installs its pinned runtime release
+    /// itself and refuses `update`.
     func setupManagedTool(_ tool: String, action: String) {
-        guard managedSnapshot?.capabilities.toolSetup == true,
-              ManagedSurface.supportedTools.contains(tool), ["install", "update"].contains(action) else { return }
+        let allowed = (ManagedSurface.supportedTools.contains(tool) && ["install", "update"].contains(action))
+            || (tool == "red_team" && action == "install")
+        guard managedSnapshot?.capabilities.toolSetup == true, allowed else { return }
         managedAction("managed_tool_setup", params: ["tool": tool, "action": action])
     }
 
@@ -356,6 +377,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var status: DaemonStatus = .unknown {
         didSet {
             if status.accountScope != oldValue.accountScope {
+                creditArrivalTracker = .stored(forScope: status.accountScope)
                 accountScopedReadsAwaitStatus = false
                 invalidateAccountScopedReads()
                 refreshHistory()
@@ -436,6 +458,9 @@ final class AppModel: ObservableObject {
     /// alongside `projects`, because every reason the project list changes
     /// is also a reason this answer might have.
     @Published private(set) var armingOffer: ArmingOffer?
+    /// Where the offer's Enable is, or nil before it is pressed
+    /// (`ArmingOfferMotion`).
+    @Published private(set) var armingOfferStep: ArmingOfferStep?
     /// The standing Automatic grant, for Settings' sharing choice (#1753
     /// A2). Nil until `automatic_grant` has answered, which the choice draws
     /// as nothing picked. Refreshed alongside `projects`.
@@ -528,9 +553,10 @@ final class AppModel: ObservableObject {
             ?? PrivateInferenceState(label: "", port: nil)
     }
 
-    var privateInferenceQuitDetail: String? {
-        PrivateInferenceSurface.quitDetail(on: daemonSettings?.privateInferenceOn ?? false,
-            state: privateInferenceState, copy: privateInferenceCopy, calls: privateInferenceCalls)
+    /// Whether quitting would stop Private AI answering model calls.
+    var privateInferenceQuitStops: Bool {
+        PrivateInferenceSurface.quitStops(on: daemonSettings?.privateInferenceOn ?? false,
+            state: privateInferenceState, calls: privateInferenceCalls)
     }
 
     /// Whether to put the offer in front of the contributor right now.
@@ -828,6 +854,10 @@ final class AppModel: ObservableObject {
     /// money made before anything was read.
     @Published private(set) var balanceStatus: BalanceStatus = .unreported
     @Published private(set) var balanceRefreshing = false
+    /// Incremented for each credit arrival `creditArrivalTracker` reports;
+    /// drives the Dock and menu-bar icon animations.
+    @Published private(set) var creditArrivalCount = 0
+    private var creditArrivalTracker = BalanceArrival.Tracker()
     private var balanceReadGeneration = 0
 
     /// The ceremony this shell started, while it is still going.
@@ -1002,13 +1032,31 @@ final class AppModel: ObservableObject {
             switch outcome {
             case .success(let status):
                 self.recordRead(BalanceSurface.statusMethod, answered: true)
-                self.publishIfChanged(\.balanceStatus, status)
+                self.recordBalanceStatus(status)
             case .failure:
                 self.recordRead(BalanceSurface.statusMethod, answered: false)
                 // An old amount must not look like a successful refresh.
                 self.publishIfChanged(\.balanceStatus, BalanceStatus(state: "unavailable"))
             }
         }
+    }
+
+    /// Publishes a newly read balance status and notes live credit arrivals
+    /// for the Dock and menu-bar icon animations.
+    func recordBalanceStatus(_ status: BalanceStatus) {
+        publishIfChanged(\.balanceStatus, status)
+        noteCreditReading { $0.observe(status.receivedTotalNanos) }
+    }
+
+    /// Applies one credit reading, keeps the account's baseline across
+    /// launches, and counts an arrival.
+    private func noteCreditReading(_ observe: (inout BalanceArrival.Tracker) -> Bool) {
+        let before = creditArrivalTracker
+        let arrived = observe(&creditArrivalTracker)
+        if creditArrivalTracker != before {
+            creditArrivalTracker.save(forScope: status.accountScope)
+        }
+        if arrived { creditArrivalCount &+= 1 }
     }
 
     // MARK: - The organization Private AI spends from
@@ -1447,6 +1495,17 @@ final class AppModel: ObservableObject {
     /// host has gone (`FirstRunDaemon.firstRunFinished`). The core's
     /// sentence; dismissed by the person.
     @Published var firstRunNotice: String?
+    /// The new-terms sheet is up (`TermsHoldPresenter`), raised by Home's
+    /// terms notice or the menu bar's row. Closing it without accepting
+    /// leaves the hold, and the notice with it.
+    @Published var termsSheetOpen = false
+    /// The terms the sheet shows, fetched again each time it opens so the
+    /// person accepts what they read.
+    var termsHoldLoader = TermsLoader()
+    #if DEBUG
+    /// Test seam: answers `terms_accept` in place of the daemon.
+    var termsAcceptForTesting: ((AcceptedTerms) throws -> Bool)?
+    #endif
     /// A tool whose launch dialog the menu bar's popover asked for (owner,
     /// 2026-10-19); the Private AI tab opens the dialog and clears it.
     @Published var pendingManagedLaunch: String?
@@ -1465,6 +1524,9 @@ final class AppModel: ObservableObject {
         }
     }
     private var clientReadGeneration = ReadEpoch()
+    /// The daemon client, for the terms sheet's `terms_accept`
+    /// (`AppModel+Terms.swift`).
+    var daemonClientForTerms: DaemonClient? { client }
     private var accountReadGeneration = ReadEpoch()
     private var statusReadGeneration = ReadEpoch()
     private var historyReadGeneration = ReadEpoch()
@@ -1697,15 +1759,6 @@ final class AppModel: ObservableObject {
     /// contributor who is not told that meets it as a dead control.
     var isAttachedDaemon: Bool { daemon?.isAttached ?? false }
 
-    /// The quit prompt that is true for this process, from the core
-    /// (`tc_quit_prompt_json`): the ABI reads off the daemon handle whether
-    /// this app hosts the watcher, is attached to one, or has none, and
-    /// chooses the sentence. Nil only on a caught panic.
-    var quitPrompt: QuitPrompt? {
-        QuitPrompt.decode(fromJSON: daemon?.quitPromptJSON()
-            ?? TCCoreCopy.quitPromptWithoutWatcherJSON())
-    }
-
     var traceNavigationReady: Bool {
         guard case .running = startup else { return false }
         return !requiresOnboarding
@@ -1720,13 +1773,13 @@ final class AppModel: ObservableObject {
     /// dylib, or names no channel, refuses here with the core's sentence and
     /// resolves no directory and starts no daemon (staging design, 4.3).
     /// `start(configDirectory:)` below is a test seam that skips this check.
-    func start(plistChannel: String?) {
+    func start(plistChannel: String?, featureProfileAgrees: Bool = BuildChannelGate.featureProfileAgrees) {
         guard case .starting = startup else { return }
         let channel: BuildChannel
-        switch BuildChannelGate.verdict(plistChannel: plistChannel) {
+        switch BuildChannelGate.verdict(plistChannel: plistChannel, featureProfileAgrees: featureProfileAgrees) {
         case .agreed(let agreed):
             channel = agreed
-        case .refused(let sentence):
+        case .refused(_, let sentence):
             startup = .refused(sentence)
             return
         }
@@ -1770,6 +1823,10 @@ final class AppModel: ObservableObject {
                 self.client = DaemonClient(daemon: daemon)
                 self.liveData = DaemonDataWiring.live(daemon)
                 self.startup = .running
+                self.featureFlags = nil
+                self.armFeatureFlagSettleDeadline()
+                self.featureFlagWake = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+                    .sink { [weak self] _ in Task { @MainActor in self?.refreshFeatureFlagsAfterWake() } }
                 self.subscribe()
                 self.refreshAll()
                 #if DEBUG
@@ -1813,10 +1870,11 @@ final class AppModel: ObservableObject {
         // Captured, not read through `self`: the callback runs on a Rust
         // thread, and `deliver` is lock-guarded and never calls back in.
         let liveData = self.liveData
-        // Declares nothing yet: `reengage_due` is declared on this same
-        // subscription once the system's answer is known, and only while a
-        // notification can be posted (`refreshReengageDeclaration`).
-        let subscription = daemon.subscribe { json in
+        // Feature changes are always accepted. `reengage_due` is declared
+        // on this same subscription once the system's answer is known, only while a
+        // notification can be posted, and Gateway Chat's streaming events only
+        // while `chat_main_experience` is on (`refreshReengageDeclaration`).
+        let subscription = daemon.subscribe(accepts: ["feature_flags_changed"]) { json in
             liveData?.deliver(eventJSON: json)
             // Rust background thread. Nothing observable may be touched
             // here; hop first, always.
@@ -1847,7 +1905,11 @@ final class AppModel: ObservableObject {
     /// prompt is answered, and when the app comes forward (the contributor
     /// may have changed it in System Settings).
     func refreshReengageDeclaration() async {
-        let accepts = await reengageAccepts()
+        let reengageEvents = await reengageAccepts()
+        // Read after the await: a call begun before the flags loaded must not
+        // finish last and withdraw the chat events a later call declared.
+        let chat = chatMainExperienceEnabled ? DaemonDataEvent.chatOptInEvents : []
+        let accepts = reengageEvents + ["feature_flags_changed"] + chat
         reengage?.update(accepts: accepts)
     }
 
@@ -1896,8 +1958,11 @@ final class AppModel: ObservableObject {
         await self?.refreshStatus()?.value
     }
 
+    // Internal so transport-gap recovery can be exercised without flooding the event bus.
     func handle(event: DaemonEvent) {
         switch event {
+        case .featureFlagsChanged:
+            refreshFeatureFlags()
         case .snapshot(let pending, let status):
             statusReadGeneration = ReadEpoch()
             applyPendingUpdate(pending)
@@ -1948,6 +2013,7 @@ final class AppModel: ObservableObject {
                 creditPending: credit
             )
         case .resyncRequired, .lagged:
+            refreshFeatureFlags()
             refreshAutomaticGrant()
             refreshManagedSessions()
             refreshQueue()
@@ -1958,6 +2024,7 @@ final class AppModel: ObservableObject {
             refreshNearAiBalance()
         case .unknown(let name):
             if name == "managed_changed" { refreshManagedSessions() }
+            if name == "history_changed" { refreshHistory() }
         }
     }
 
@@ -1980,6 +2047,11 @@ final class AppModel: ObservableObject {
     /// a few seconds in the bad case; that is the correct trade against
     /// freeing memory another thread is reading.
     func shutdown() {
+        featureFlagWake = nil
+        featureFlags = nil
+        featureFlagSettleDeadline?.cancel()
+        featureFlagSettleDeadline = nil
+        featureFlagReadGeneration &+= 1
         daemonStartup.cancel()
         isStartingDaemon = false
         undoTask?.cancel()
@@ -2037,6 +2109,7 @@ final class AppModel: ObservableObject {
     // MARK: - Refresh
 
     func refreshAll() {
+        refreshFeatureFlags()
         refreshManagedSessions()
         // Before `refreshStatus`: its answer, even a failure, starts the
         // account-scoped reads (`accountScopedReadsAwaitStatus`).
@@ -2109,9 +2182,17 @@ final class AppModel: ObservableObject {
             self.publishIfChanged(\.historyAnswered, true)
         }
         let rollup = perform("history_rollup", work: { try $0.historyRollup() }, whenCurrent: current) {
-            self.publishIfChanged(\.rollup, $0)
+            self.recordHistoryRollup($0)
         }
         return (history, rollup)
+    }
+
+    /// Publishes a newly read history rollup and notes live Trace Commons
+    /// credit arrivals for the Dock and menu-bar icon animations (even when
+    /// not signed into NEAR AI).
+    func recordHistoryRollup(_ rollup: HistoryRollup) {
+        publishIfChanged(\.rollup, rollup)
+        noteCreditReading { $0.observeCreditFinal(rollup.creditFinal) }
     }
 
     @discardableResult
@@ -2149,21 +2230,33 @@ final class AppModel: ObservableObject {
     /// cannot drift into offering different things.
     func refreshArmingOffer() {
         perform("arming_suggestion", work: { try $0.armingSuggestion() }) {
-            self.publishIfChanged(\.armingOffer, $0)
+            self.publishIfChanged(\.armingOffer, ArmingOfferMotion.offerAfterRefresh(
+                current: self.armingOffer, answered: $0, step: self.armingOfferStep))
         }
     }
 
     /// Arms the offered project. The offer clears because the daemon's next
     /// answer will not include an armed project, but it is cleared here too
-    /// so the card does not linger for a round trip.
+    /// so the card does not linger for a round trip. Enable is answered on
+    /// the card first (`ArmingOfferMotion`): locked while the daemon arms,
+    /// a check once it has, and the card leaves after a short hold. A
+    /// failure unlocks it and says so in `lastActionError`.
     func acceptArmingOffer(_ offer: ArmingOffer) {
+        guard client != nil, armingOfferStep == nil else { return }
+        armingOfferStep = .arming
         perform(
             "set_project_mode",
-            work: { try $0.setProjectMode(projectID: offer.projectId, mode: .autoUpload) }
+            work: { try $0.setProjectMode(projectID: offer.projectId, mode: .autoUpload) },
+            onFailure: { self.armingOfferStep = nil }
         ) { _ in
-            self.armingOffer = nil
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(ArmingOfferMotion.markChange(reduceMotion: reduceMotion)) { self.armingOfferStep = .armed }
             self.refreshProjects()
             self.refreshAudit()
+            Task { @MainActor in
+                try? await Task.sleep(for: ArmingOfferMotion.hold)
+                self.clearArmingOffer()
+            }
         }
     }
 
@@ -2171,8 +2264,19 @@ final class AppModel: ObservableObject {
     /// and persisted there rather than here, so it survives a relaunch and
     /// applies to whichever shell asks next.
     func declineArmingOffer(_ offer: ArmingOffer) {
+        guard armingOfferStep == nil else { return }
         perform("decline_arming", work: { try $0.declineArming(projectID: offer.projectId) }) { _ in
-            self.armingOffer = nil
+            self.clearArmingOffer()
+        }
+    }
+
+    /// Takes the offer's card away, fading it and sliding what is below it
+    /// up (never under Reduce Motion), and unlocks the next offer's Enable.
+    private func clearArmingOffer() {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(ArmingOfferMotion.exit(reduceMotion: reduceMotion)) {
+            armingOffer = nil
+            armingOfferStep = nil
         }
     }
 
@@ -2549,11 +2653,6 @@ final class AppModel: ObservableObject {
         return outcome
     }
 
-    /// Records that the NEAR AI first-use notice was shown, and clears the
-    /// health label that otherwise keeps the daemon refusing that filter.
-    /// Refreshes settings and status afterward so `nearAIConfigured` /
-    /// `health` reflect the daemon's own post-acknowledgment state rather
-    /// than an assumption made here.
     /// Records that one void notice was shown, then re-reads status so the
     /// daemon's own list, not an assumption made here, decides what stays.
     func acknowledgeGrantVoid(id: UInt64) {
@@ -2851,17 +2950,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func acknowledgeNearAINotice() {
-        perform(
-            "acknowledge_near_ai_notice",
-            work: { try $0.acknowledgeNearAINotice() }
-        ) { _ in
-            self.refreshSettings()
-            self.refreshStatus()
-            self.refreshAudit()
-        }
-    }
-
     func refreshConsentOptions() {
         perform("consent_options", work: { try $0.consentOptions() }) {
             self.publishIfChanged(\.consentScopes, $0)
@@ -3154,7 +3242,8 @@ final class AppModel: ObservableObject {
     /// (`LaunchRouting.onboardingKnown`), in one spelling for the launch,
     /// the Monitor's gates and every request's routing.
     var onboardingKnown: Bool {
-        LaunchRouting.onboardingKnown(startup: startup, statusAnswered: status.answered, statusFailed: statusReadFailed)
+        if DebugScreenshot.capturesSampleWindows { return true }
+        return LaunchRouting.onboardingKnown(startup: startup, statusAnswered: status.answered, statusFailed: statusReadFailed)
     }
 
     /// What the launch's own request opens (`LaunchRouting.launchOpening`).
@@ -3163,6 +3252,7 @@ final class AppModel: ObservableObject {
     var launchOpening: LaunchRouting.LaunchOpening {
         LaunchRouting.launchOpening(
             startup: startup, statusAnswered: status.answered, requiresOnboarding: requiresOnboarding,
+            chatPrimary: launchChatPrimary,
             kind: LaunchRouting.launchKind(
                 arguments: CommandLine.arguments, launchedAsLoginItem: LaunchRouting.launchedAsLoginItem,
                 active: NSApplication.shared.isActive))
@@ -3188,6 +3278,7 @@ final class AppModel: ObservableObject {
     /// `loggedIn` reads false, so onboarding reads required until then;
     /// the hosts wait on `onboardingKnown` before acting on it.
     var requiresOnboarding: Bool {
+        if DebugScreenshot.capturesSampleWindows { return false }
         if startup == .needsRoots { return true }
         if Self.reviewSkipsSignIn { return false }
         return !status.loggedIn || !isOnboardingComplete
@@ -3269,6 +3360,7 @@ final class AppModel: ObservableObject {
     }
     func setDaemonSettingsForTesting(_ settings: DaemonSettingsView) { publishIfChanged(\.daemonSettings, settings) }
     func setStartupForTesting(_ startup: Startup) { self.startup = startup }
+    func setPrivateInferenceBusyForTesting(_ busy: Bool) { privateInferenceBusy = busy }
     func setHarnessesForTesting(_ harnesses: HarnessList) { publishIfChanged(\.harnesses, harnesses) }
     func setArmingOfferForTesting(_ offer: ArmingOffer?) { publishIfChanged(\.armingOffer, offer) }
     func setConfigDirectoryForTesting(_ path: String) { configDirectory = path }
@@ -3907,6 +3999,17 @@ final class AppModel: ObservableObject {
     /// or before a read.
     @Published private(set) var accountSignInPath: String?
     @Published private(set) var accountSigningIn = false
+    /// `account_sign_in` is out waiting on the browser. Pressing Sign in
+    /// again starts a new one, which the daemon lets replace it
+    /// (`account-sign-in-replaced`), so a closed tab never leaves Sign in
+    /// disabled until the wait times out.
+    @Published private(set) var accountBrowserSignInWaiting = false
+    private var accountBrowserSignInGeneration = 0
+    /// Whether a Sign in on an account card may be pressed while
+    /// `accountSigningIn`: a browser wait of either path is replaced.
+    var canRetryAccountSignIn: Bool {
+        canRestartNearAiBrowserSignIn || accountBrowserSignInWaiting
+    }
     /// The last status read's `renewal_failure`: `near_ai_sign_in_required`
     /// when NEAR AI refused the stored login, so only a fresh browser
     /// sign-in helps. Nil when the last read named none, and before a read.
@@ -4067,11 +4170,21 @@ final class AppModel: ObservableObject {
     func signInToWithdraw() async {
         // A NEAR AI account signs in through NEAR AI.
         if accountSignInPath == "near_ai" { return await signInAgain() }
-        guard !accountSigningIn else { return }
+        // Pressed again while the browser is out (its tab closed, most
+        // often): a new sign-in replaces that one, and only the newest
+        // press's answer is read. The one it replaced ends at the daemon
+        // (`account-sign-in-replaced`) and says nothing here.
+        guard !accountSigningIn || accountBrowserSignInWaiting else { return }
+        accountBrowserSignInGeneration &+= 1
+        let generation = accountBrowserSignInGeneration
         accountSigningIn = true
+        accountBrowserSignInWaiting = true
         accountSignInFailure = nil
+        let answer = await firstRunCall({ try $0.accountSignIn() })
+        guard generation == accountBrowserSignInGeneration else { return }
+        accountBrowserSignInWaiting = false
         defer { accountSigningIn = false }
-        guard case .success = await firstRunCall({ try $0.accountSignIn() }) else {
+        guard case .success = answer else {
             accountSignInFailure = .failed
             return
         }
@@ -4699,6 +4812,12 @@ extension AppModel: FirstRunDaemon {
         }
     }
 
+    func recordTermsAcceptance(_ terms: AcceptedTerms) async -> Bool {
+        let result = await firstRunCall { client in try client.termsAccept(terms) }
+        guard case .success = result else { return false }
+        return true
+    }
+
     func setSourceSettings(settingsJSON: String) async -> Bool {
         let result = await firstRunCall { client in
             // Only the serialized input crosses to the worker. The untyped
@@ -4748,7 +4867,50 @@ extension AppModel: FirstRunDaemon {
         return false
     }
 
+    /// Read the enrollment's sign-in route and session from the same daemon.
+    func firstRunAccountSession() async -> NativeAccountSession? {
+        guard let client else { return nil }
+        let enrollment = completionAccountScope
+        for _ in 0..<2 {
+            guard self.client === client,
+                  enrollment == nil || completionAccountScope == enrollment else { return nil }
+            let generation = accountReadGeneration
+            let scope = status.accountScope
+            let result = await firstRunCall { try $0.accountSessionStatus() }
+            guard accountReadIsCurrent(client, scope: scope, generation: generation) else { continue }
+            guard case .success(let session) = result else { return nil }
+            return session
+        }
+        return nil
+    }
+
+    /// The daemon can return before its background renewal finishes.
+    func resumedFirstRunAccountSession() async -> NativeAccountSession? {
+        let enrollment = completionAccountScope
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !Task.isCancelled, completionAccountScope == enrollment {
+            guard let session = await firstRunAccountSession(),
+                  !Task.isCancelled, completionAccountScope == enrollment else { return nil }
+            if !session.signsInWithNearAI || session.signedIn == true || session.renewal != "renewing" {
+                return session
+            }
+            guard ContinuousClock.now < deadline else { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return nil
+    }
+
     func signInNearAI() async -> Bool {
+        guard let account = await firstRunAccountSession() else { return false }
+        if account.signsInWithNearAI {
+            if account.signedIn == true { return true }
+            let enrollment = completionAccountScope
+            await signInAgain()
+            guard accountSignInFailure == nil,
+                  let renewed = await firstRunAccountSession(),
+                  completionAccountScope == enrollment else { return false }
+            return renewed.signsInWithNearAI && renewed.signedIn == true
+        }
         guard case .success(let session) = await firstRunCall({ try $0.accountSignIn() }) else { return false }
         return session.signedIn == true
     }
@@ -4988,12 +5150,39 @@ extension AppModel: FirstRunDaemon {
         }
     }
 
+    var completionAccountScope: String? { status.setupScope ?? status.tenantID }
+
+    func prepareCompletionAccount() async -> Bool {
+        guard let client else { return false }
+        let scope = completionAccountScope
+        var read = await readStatusForCurrentAccount()
+        if read == .stale, self.client === client, scope == nil || scope == completionAccountScope {
+            read = await readStatusForCurrentAccount()
+        }
+        return read == .published && self.client === client && status.loggedIn
+            && completionAccountScope != nil && (scope == nil || scope == completionAccountScope)
+    }
+
     /// Reads status first: right after enrolling, the tenant the marker is
     /// keyed by may not have reached `status` yet. Without a tenant nothing
     /// is marked, and that is reported rather than passed off as done.
     func markComplete() async -> Bool {
-        guard await readStatusForCurrentAccount() != .stale else { return false }
-        guard status.tenantID != nil else { return false }
+        guard let client else { return false }
+        let originalTenant = status.tenantID
+        if status.setupScope == nil {
+            // Older daemons report the tenant but lack a daemon-owned
+            // completion scope. Require a current status for their marker.
+            guard await readStatusForCurrentAccount() == .published else { return false }
+        }
+        guard self.client === client, status.loggedIn, let tenant = status.tenantID, !tenant.isEmpty,
+              originalTenant == nil || originalTenant == tenant else { return false }
+        if let scope = status.setupScope {
+            guard case .success(true) = await firstRunCall({ try $0.completeSetup(expectedScope: scope) }),
+                  self.client === client, status.setupScope == scope else { return false }
+            finishedFirstRunThisLaunch = true
+            refreshStatus()
+            return true
+        }
         markOnboardingComplete()
         return isOnboardingComplete
     }

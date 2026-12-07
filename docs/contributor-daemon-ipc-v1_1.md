@@ -218,7 +218,9 @@ old behaviour, because no application has shipped against `v1` yet. See
 - **Nudge A3 (the news mark and the halo).** `status.nudge` gains `mark`
   (`news`, `ready`, `none` or `unknown`) and `mark_kinds` (the kind labels
   that lit it), both always present: the menu-bar icon state. `news` is a
-  hollow ring below paused, only while `decisions_owed` is 0, for verdict
+  small solid dot past the mark, level with its top (macOS and GTK; the
+  Windows tray still draws a hollow ring in the badge's slot until it is
+  ported), below paused, only while `decisions_owed` is 0, for verdict
   news that is unacknowledged and younger than 72 hours; `ready` is a halo
   around the badge, only while `decisions_owed` is above 0, for idle-session
   candidates. No new method and no new event: the mark reads
@@ -302,7 +304,8 @@ opens the pipe as a file handle, which has no equivalent of
 > Type-checking for `x86_64-pc-windows-gnu` establishes the FFI signatures
 > and the control flow and nothing about whether the descriptor actually
 > excludes another user, which is a runtime property no cross-compile can observe.
-> The observation is the `windows-pipe-acl` CI job
+> The observation is the named-pipe ACL step of the `windows contributor
+> crates (tests, named-pipe ACL, update conformance)` CI job in `clients.yml`
 > (`scripts/windows/verify-pipe-acl.ps1`, driving
 > `src/bin/win-pipe-acl-probe.rs`): on `windows-latest` it creates a second,
 > non-administrator local account, has it attempt to open the pipe, and
@@ -379,8 +382,8 @@ What replaces the restriction is **visibility, not gatekeeping**:
   approval -- `approve: {"all": true}` and `approve: {"project_id": ...}`
   alike -- appends a local, hash-only audit entry, readable via
   `list_audit`. A project-wide approval that matched nothing appends no
-  entry, because nothing was approved. So do `set_consent_scopes` and
-  `acknowledge_near_ai_notice`, and so does `cancel: {"project_id": ...}`
+  entry, because nothing was approved. So does `set_consent_scopes`,
+  and so does `cancel: {"project_id": ...}`
   -- undoing a batch approval is the same class of act as making one.
 - The action and its audit entry are **one fail-closed unit**. If the entry
   cannot be persisted -- disk full, permissions, a corrupt log -- the action
@@ -487,9 +490,13 @@ something it can corroborate, rather than to a string a client invented.
 - `get_settings` reports five booleans -- `near_ai_configured`,
   `near_ai_inference_configured`, `near_ai_session_retained`,
   `claude_root_configured`, `codex_root_configured` -- and never the
-  underlying values. The first three are credentials and are **different
-  credentials for different services**, which their near-identical names do
-  not convey: `near_ai_configured` is the privacy-filter API key,
+  underlying values. `near_ai_configured` is **always `false`**: it reported
+  the credential of the client-side NEAR AI second scan, which is retired
+  (an older settings file's `near_ai` credential is never read, never crosses
+  the socket, and is dropped on the next save). It stays on the wire because
+  older shells decode it and gate their scan step on it. The next two are
+  credentials and are **different credentials for different services**,
+  which their near-identical names do not convey:
   `near_ai_inference_configured` is the NEAR AI inference key this daemon
   mints for a contributor, and `near_ai_session_retained` is the NEAR AI
   session kept alongside that key so the account balance can be read. The
@@ -574,9 +581,9 @@ The exemption also covers **the previewed envelope at rest**. A successful
 0700 state directory (`daemon-approved-envelope-{entry_id}.json`, 0600,
 atomic), and the upload sends exactly those bytes rather than building a
 second envelope. That is what makes preview and upload agree under a
-privacy filter that does not reproduce its own output: with
-`pii_filter = "near-ai"` an LLM-backed filter returns different spans for
-identical text, and any design that rebuilt-and-compared refused every
+privacy filter that does not reproduce its own output: an LLM-backed
+filter (the pilot once ran one on the client; any attached filter can
+behave this way) returns different spans for identical text, and any design that rebuilt-and-compared refused every
 previewed entry forever. The stored bytes are held to the same bounds as
 the rest of the exemption, plus three of their own:
 
@@ -638,7 +645,7 @@ pins. No account token, device key or PKCE verifier is returned to native views.
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `hello` | — | `schema_version`, `supported_versions[]`, `methods[]`, `events[]`, `max_line_bytes` | |
+| `hello` | — | `schema_version`, `supported_versions[]`, `methods[]`, `events[]`, `max_line_bytes`, `service_level` | additive: `service_level` (integer, 2026-11-17) is what this daemon offers a shell using it as its background service; a shell below whose minimum it is, or a daemon that omits it, reads as "too old" (`daemon::service`) |
 | `status` | — | see below | |
 | `list_pending` | `project_id` (optional); `filter` (optional); `order` (optional) | `pending[]` of queue entries | `project_id` narrows the list to that project's `pending` entries, for Customize's past-session picker; refused with `project-id-unrecognized` if the daemon does not know that project, or `project_id-invalid` if it is not a string. Absent is every project, as before. `filter: "idle_sessions"` (nudge U4) narrows it to exactly the entries `status.idle_sessions.count` counts, from the same function, so the Traces card's Review shows the set it named; empty while that kind is off. Any other string is refused with `filter-unrecognized`, a non-string with `filter-invalid`; absent or `null` is every pending entry, as before. `order: "suggested"` (nudge value addendum, section 2) sorts the selected entries by mission fit, then estimate tier (skipped for a one-tier table), then the `user_turns` bucket, then newest write, then insertion order; absent, `null` or `"queue"` is queue insertion order, as before. Any other `order` string is refused with `order-unrecognized`, a non-string with `order-invalid`. The parameters combine: filters select first, `order` sorts second. Each entry carries `scrub`, `marks` / `content_marks` / `unsure_spans` (only once its pinned bytes are counted) and `second_look[]`; see "The scrub state and `second_look`" below. Each entry also carries `would_send_bytes`, the pinned preview's measured size (K10); see ["Sizes in history, and the would-send size (K10)"](#sizes-in-history-and-the-would-send-size-k10). While a mission catalogue is live each entry carries `mission_fit`, a count; absent otherwise; see ["Mission fit"](#mission-fit-list_pendingmission_fit-and-status). An entry with recorded features carries `credit_estimate`, a band; absent otherwise; see ["Local credit estimate"](#local-credit-estimate-list_pendingcredit_estimate-and-status) |
 | `certificate_detail` | `entry_id` | held certificate claims and verification metadata | read-only; refuses entries without a witness pin and never returns raw artifact bytes |
@@ -652,7 +659,7 @@ pins. No account token, device key or PKCE verifier is returned to native views.
 | `insights_model_answers` | none | `enabled`, `feed`, and while enabled `readable`, then `updated_at`, `window_start`, `window_end`, `pricing` (`{basis, tables[]}`), `rows[]` (six, one per question; the rejection rows carry `kept_by_model[]` and their figures `kept`) | additive; read-only, no network, dry-run local; gated on `insights_counter_pass`; see "`insights_model_answers`" below |
 | `insights_benchmarks` | `weeks` (optional: `4` or `13`, default `4`), `tool` (optional: `claude_code`, `codex`, or `null` for both), `population` (optional: `own`, the default, or `spawned` for Claude's sub-agent transcripts) | `enabled`, `feed`, and while enabled `readable`, then `updated_at`, `window_start`, `window_end`, `weeks`, `tool`, `population`, `pricing` (`{basis, tables[]}`), `sessions`, `min_sessions`, `categories[]` (eight, one per kind of work), `left_out`, `delegated` | additive, except `left_out.delegated`, removed 2026-10-29 (now the top-level `delegated`); read-only, no network, dry-run local; gated on `insights_counter_pass`; list-price figures owner-approved 2026-10-29; see "`insights_benchmarks`" below |
 | `insights_submitted` | `weeks` (optional: `4`, `13`, or `null`/absent for all time), `tz` (optional UTC offset in seconds) | `enabled`, `feed`, and while enabled `readable`, then `updated_at`, `weeks`, `window_start`, `window_end`, `pricing`, `totals`, `by_model`, `by_model_left_out`, `by_task`, `by_task_unknown`, `code`, `by_week`, `by_project`, `left_out`, `traces_total`, `traces[]` | additive; read-only, no network, dry-run local; gated on `insights_counter_pass`; every submitted trace joined to its counter row through the upload queue (product owner, 2026-10-29); see "`insights_submitted`" below |
-| `subscription_usage` | `refresh` (optional bool), `interactive` (optional bool; needs refresh), `provider` (optional `codex`/`claude`), `login` (optional local login ID; required for Claude Refresh) | versioned provider/login snapshots with current windows and banked reset inventory | display only; off answers without reading credentials. Explicit Refresh schedules bounded selected-login work and returns immediately; background ticks never acquire credentials. Each provider's `enabled` follows its setting: `subscription_usage_codex_enabled` and `subscription_usage_claude_on`, both on by default. See “Subscription usage” below. |
+| `subscription_usage` | `refresh` (optional bool), `interactive` (optional bool; needs refresh), `provider` (optional `codex`/`claude`/`gemini`), `login` (optional local login ID; required for Claude Refresh) | versioned provider/login snapshots with current windows and banked reset inventory | display only; off answers without reading credentials. Explicit Refresh schedules bounded selected-login work and returns immediately; background ticks never acquire credentials. Each provider's `enabled` follows its setting: `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, and `subscription_usage_gemini_on`, all on by default. See “Subscription usage” below. |
 | `preview` | `entry_id` | see below | summary only; the body is `preview_body` |
 | `preview_body` | `entry_id`, `offset` (optional), `limit` (optional), `body_digest` (required when `offset > 0`) | `chunk`, `next_offset`, `total_bytes`, `body_digest`, `envelope_digest`, `enrolled`, `max_chunk_bytes` | the redacted body, paged; see "`preview_body`" below |
 | `preview_turns` | `entry_id`, `body_digest` (**required**) | `entry_id`, `body_digest`, `envelope_digest`, `turn_count`, `turns[]`, `leaves_this_mac` | an index of turn boundaries **into the body `preview_body` returns**; the body itself is unchanged. See "`preview_turns`" and "`leaves_this_mac`" below |
@@ -716,12 +723,12 @@ pins. No account token, device key or PKCE verifier is returned to native views.
 | `harness_plan` | `id` (required), `action` (`connect` \| `disconnect`) | `id`, `action`, `outcome`, `plan_id`, `path`, `changes[]`, `occupied[]` | works out an edit and **writes nothing**; see "The harness list" below |
 | `harness_commit` | `plan_id` (required) | `id`, `action`, `committed: true`, `path`, `backup_path` | makes an edit that was already shown; takes a plan id and **nothing else**, so a shell cannot ask for a write it did not preview |
 | `quiesce` | `timeout_secs` (optional, default 60, max 300) | `quiesced: true`, `waited_ms` | parks uploads for an update swap; `busy` / `quiesce-timeout` if in-flight work does not finish in time |
-| `get_settings` | — | settings; credential presence as booleans, source declarations as `*_source_mode` (`unset`/`off`/`watch`), never local paths | |
+| `get_settings` | — | settings; credential presence as booleans, source declarations as `*_source_mode` (`unset`/`off`/`watch`), never local paths; `source_revisions` counts each declaration's writes by settings key (`claude_source` for `claude_root` too), absent before the first, so a shell can tell a declaration landed while its mode stayed `watch` | |
 | `get_setup_status` | empty object | versioned completion/readiness state, enrollment scope, saved data uses and available scope choices | read-only; no offline initialization or setup mutation |
 | `complete_setup` | `expected_scope` from `get_setup_status`; optional `scopes[]` of wire-name data uses | durable completion state for the same enrollment | agent-selected scopes use the existing validation/audit path; publishes `status_changed`; grants no automatic-upload permission |
 | `get_config_schema` | empty object | versioned settings-patch JSON Schema, effects and patch semantics | read-only; credentials and read-only settings are not settable properties |
 | `preview_settings` | partial object accepted by `set_settings` | versioned canonical before/after changes; redacted values remain hidden | read-only; validates without persistence or runtime effects |
-| `set_settings` | any of `quiescence_secs`, `digest_interval_secs`, `digest_schedule`, `approval_hold_secs`, `local_notifications`, `claude_root`, `codex_root`, `claude_source`, `codex_source`, `gemini_source`, `cline_source`, `opencode_source`, `trajectory_source`, `ironwire`, `ironwire_attested_bodies`, `token_distributions_contribution`, `token_capture_enabled`, `private_inference`, `private_inference_offer_seen`, `scrub_check`, `suggestions_enabled`, `settlement_estimate_enabled`, `missions_enabled`, `notifications_enabled`, `menu_bar_mark_enabled`, `share_usage_data`, `notify`, `verdicts_offer_pending`, `idle_offer_pending`, `max_uploads_per_day`, `max_bytes_per_day`, `insights_ledger_feed`, `insights_context_threshold`, `insights_counter_pass`, `insights_recap_card_enabled`, `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, `subscription_usage_claude_enabled`, `managed_terminal`, `managed_favorite_models`, `managed_cli_options`, `managed_folder_settings` | updated settings | see "`set_settings`" below |
+| `set_settings` | any of `quiescence_secs`, `digest_interval_secs`, `digest_schedule`, `approval_hold_secs`, `local_notifications`, `claude_root`, `codex_root`, `claude_source`, `codex_source`, `gemini_source`, `cline_source`, `opencode_source`, `antigravity_source`, `trajectory_source`, `ironwire`, `ironwire_attested_bodies`, `token_distributions_contribution`, `token_capture_enabled`, `private_inference`, `private_inference_offer_seen`, `scrub_check`, `suggestions_enabled`, `settlement_estimate_enabled`, `missions_enabled`, `notifications_enabled`, `menu_bar_mark_enabled`, `share_usage_data`, `notify`, `verdicts_offer_pending`, `idle_offer_pending`, `max_uploads_per_day`, `max_bytes_per_day`, `insights_ledger_feed`, `insights_context_threshold`, `insights_counter_pass`, `insights_recap_card_enabled`, `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, `subscription_usage_gemini_on`, `subscription_usage_claude_enabled`, `managed_terminal`, `managed_favorite_models`, `managed_cli_options`, `managed_folder_settings` | updated settings | see "`set_settings`" below |
 | `set_managed_herdr` | `on` (**required** boolean; anything else is `bad_params` / `on-required`) | `managed_herdr` | "Group sessions in herdr": writes `managed_herdr` through `set_settings`, then publishes `managed_changed`; see "`set_settings`" below |
 | `record_usage_event` | `event` (**required** string, one of `trace_commons_protocol::usage_analytics::USAGE_EVENTS`; anything else is `bad_params` / `usage-event-unknown`, missing is `bad_params` / `event-required`) | `{recorded}` (boolean) | DRAFT, NEEDS APPROVAL (2026-11-04). Adds one to `event`'s total for this ISO week, only while counting is on: `share_usage_data` on, and the commons' `GET /v1/public/usage-region` (decided by the request's IP address) answered `analytics_allowed: true` within 7 days. Otherwise drops the report and answers `recorded: false`, which a shell ignores. Writes only the daemon's `usage-analytics.json`, which also holds the anonymous install id (a random UUIDv4 made when counting first turns on); the daemon pass sends finished weeks, with that id, to `POST /v1/usage-events`. Publishes nothing. Allowed in dev dry-run |
 | `consent_options` | — | `scopes[]` of `{name, title, description, always_on, grants_data_use}` | |
@@ -732,7 +739,6 @@ pins. No account token, device key or PKCE verifier is returned to native views.
 | `legacy_invite_migrate` | `invite` (optional: the invite link or code, sent only after `legacy_migration_invite_needed`) | `migrated: true`, `folders_kept`, `automatic_grant_kept`, `legacy_session_revoked` | async only; performs real network I/O; moves a legacy invite identity to the contributor's NEAR AI account at their request; refusals are `legacy_migration_*` labels; see "Moving a legacy invite identity" below |
 | `acknowledge_legacy_invite_migration` | — | `acknowledged: bool` | records that the move notice was shown |
 | `acknowledge_arming_rewordings` | `ids[]` (**required**) | `acknowledged: <count>` | records that the rewording notices with these ids were shown; see `arming_rewordings` below |
-| `acknowledge_near_ai_notice` | — | `acknowledged: true`, `reoffered: <count>` | clears the `near-ai-notice-not-acknowledged` health label and re-offers the sessions it had refused; see below |
 | `near_ai_balance` | `fresh?` | `state`, `currency`, `scale`, `remaining_nanos`, `spend_limit_nanos`, `total_spent_nanos`, `total_requests`, `total_tokens`, `observed_at`, `change_24h_nanos`, `change_24h_text`, `received_total_nanos` | performs real network I/O; **always succeeds** and reports every way of not knowing as a named `state`; see "`near_ai_balance`" below |
 | `near_ai_spend_organizations` | `fresh?` | `state`, `organizations[]` (`id`, `name`, `role`, `current`), `current_organization_id`, `explicit`, `chosen`, `multiple`, `prompt`, `revoke_pending`, `view` | async only; performs real network I/O; **always succeeds**; see "Choosing the spending organization" below |
 | `near_ai_spend_organization_select` | `organization_id` (**required**) | `switched`, `revoke_pending`, `organization_id` | async only; performs real network I/O; mints a key in the chosen organization, moves Private AI onto it, then revokes the key it replaced; refusals are `near_ai_spend_org_*` labels; see "Choosing the spending organization" below |
@@ -743,7 +749,7 @@ pins. No account token, device key or PKCE verifier is returned to native views.
 | `nudge_opened` | `kind` (**required**: `idle_sessions`, `review_backlog` or `verdicts_landed`); `subject` (reserved, as above) | `opened: true` | sent only from the suggestion's own action, never for being shown; for `verdicts_landed` it acknowledges the news; local only; publishes `status_changed`; see "`status.nudge`" below |
 | `set_suggestions_enabled` | `on` (**required**, boolean) | `suggestions_enabled` | the in-app suggestions switch; writes `suggestions_enabled` through `set_settings`; publishes `status_changed` |
 | `set_menu_bar_mark_enabled` | `on` (**required**, boolean) | `menu_bar_mark_enabled` | the menu-bar news mark and halo switch; writes `menu_bar_mark_enabled` through `set_settings`; publishes `status_changed` when it changes; see "Notification settings" below |
-| `set_managed_terminal` | `terminal` (**required**: one of this platform's ids -- macOS `terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm`, `alacritty`, `warp`, `rex`; Windows `windows_terminal`; Linux `gnome_terminal`, `konsole`, `ghostty`; anything else is `bad_params` / `terminal-unrecognized`) | `managed_terminal` | the terminal app managed sessions open in; writes `managed_terminal` through `set_settings`, then publishes `managed_changed`; see "`set_settings`" below |
+| `set_managed_terminal` | `terminal` (**required**: one of this platform's ids -- macOS `terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm`, `alacritty`, `warp`, `rex`; Windows `windows_terminal`, `powershell` (offered only where Windows Terminal is not installed); Linux `gnome_terminal`, `ptyxis`, `konsole`, `xfce4_terminal`, `ghostty`, `kitty`, `wezterm`, `alacritty`, `foot`, `terminator`; anything else is `bad_params` / `terminal-unrecognized`) | `managed_terminal` | the terminal app managed sessions open in; writes `managed_terminal` through `set_settings`, then publishes `managed_changed`; see "`set_settings`" below |
 | `managed_model_favorite_set` | `model` (**required**, a model id), `favorite` (**required**, boolean) | `favorites` (`[string]`, the stored list) | async only; stars or unstars one model for the Launch sheet's picker; writes `managed_favorite_models` through `set_settings`; see "Managed session model choice" below |
 | `managed_cli_model` | `tool` (**required**), `cli_options` (**required**, the session's CLI options text) | `model` (string or null) | local only, reads nothing from NEAR AI; the model the tool's own flag names in `cli_options` (Claude Code `--model`; Codex `-m`/`--model`), which the launcher runs instead of the picker's and weighs every secondary model against; options that do not parse name none. The macOS background picker reads `managed_model_catalogue`'s `background`/`background_sets` for this model |
 | `managed_cli_options_set` | `tool` (`claude`, `codex`, `opencode`), `options` (string) | `tool`, `options`, `revision` | validates and saves through `set_settings.managed_cli_options`; returns the current saved value and managed revision so older snapshots cannot undo an acknowledged save; invalid quoting or reserved flags return `managed-cli-options-invalid` |
@@ -833,7 +839,7 @@ number. The JSON is `{title, detail, action, action_kind, severity}`:
   It cannot be derived from `action`: an unsupported OpenCode export is
   actionable with no button.
 - `action_kind` is a stable kind for the button, present exactly when
-  `action` is: `reconnect`, `privacy_scan_notice` or `review_queue` (Swift's
+  `action` is: `reconnect` or `review_queue` (Swift's
   `reviewsQueue`). Switch on it, never on the button's words.
 - `opencode-export-version-unsupported` is answered with the source settings'
   own version sentence (`source_copy`), not the generic banner.
@@ -921,7 +927,10 @@ limit: a busy witness never costs a session.
 
 A witness whose evidence could not be fetched (`witness_timeout`,
 `witness_unreachable`, `witness_attestation_unavailable`,
-`witness_collateral_unavailable`) also keeps the approval: the entry stays
+`witness_collateral_unavailable`), or that answered it cannot serve right now
+(`witness_unreachable` also covers any `5xx` other than saturation and
+timeout, such as `503 witness_signing_unavailable`, and a gateway `404` with
+nothing behind it), also keeps the approval: the entry stays
 `approved` under that label and is retried on the transient-upload backoff,
 and the worker takes no other session until that retry, since the next
 would meet the same witness. Once that budget is spent the entry returns to
@@ -1341,7 +1350,7 @@ decides where it draws, and it never replaces or hides a higher state.
 
 | `mark` | Means | Holds only while |
 |---|---|---|
-| `news` | Something new to look at, nothing to decide: a hollow ring in the badge's slot, below paused | `decisions_owed` is 0, every gate below is open, the history poll is fresh, and verdict news is waiting unacknowledged and its newest verdict is less than 72 hours old (DRAFT, owner decision 19) |
+| `news` | Something new to look at, nothing to decide: a small solid dot past the mark, level with its top, while the badge's slot is empty (macOS and GTK; the Windows tray still draws a hollow ring in the badge's slot until it is ported), below paused | `decisions_owed` is 0, every gate below is open, the history poll is fresh, and verdict news is waiting unacknowledged and its newest verdict is less than 72 hours old (DRAFT, owner decision 19) |
 | `ready` | Some of the decisions owed are idle sessions: a halo around the badge. The number is unchanged | `decisions_owed` is above 0, every gate below is open, `status.idle_sessions.count` is at least 1, `notify.idle_sessions` is on, and no in-app "Not now" for `idle_sessions` or `review_backlog` is in force |
 | `none` | Nothing is lit | otherwise, or a gate below is closed |
 | `unknown` | The daemon cannot say | the daemon is unhealthy (`health.last_error_label` set), or, with nothing owed, the history poll is stale (as for `state`) |
@@ -1387,7 +1396,7 @@ publishes `status_changed` for it, as for every time-driven change to
 `status`.
 
 **Older daemons.** A daemon predating A3 sends no `mark`. A shell draws no
-ring and no halo for an absent `mark`, for `none` or for `unknown`: absent
+news mark and no halo for an absent `mark`, for `none` or for `unknown`: absent
 news is no news, and the badge, attention, unavailable and paused states keep
 their own fail-closed rules.
 
@@ -1790,7 +1799,10 @@ A review that does not finish within the preview build deadline (seven
 minutes, below) is abandoned and refused as `witness_timeout`. A witness that
 does not answer within its own request bound, or answers
 `504 witness_request_timed_out`, is also `witness_timeout`; one that cannot be
-connected to is `witness_unreachable`. Both carry the `failed_unreachable`
+connected to, or answers that it cannot serve right now (a `5xx`), is
+`witness_unreachable`. A `413 witness_request_too_large` is
+`witness_payload_too_large`, and a `403 witness_inference_*` is
+`admission_evidence_refused`. `witness_timeout` and `witness_unreachable` carry the `failed_unreachable`
 sentence in `result.view`. Nothing is pinned and nothing falls back to local
 redaction.
 
@@ -3578,8 +3590,10 @@ reason no unattended approval can satisfy:
   attestation or no collateral) through every retry. Nothing was judged and
   nothing was sent. While it is still being retried the entry stays
   `approved` under the same label, with `retry_after` set, and is not held.
-  Earlier builds refused such a session as `witness_attestation_unavailable`;
-  a newer build offers that refusal again.
+  Earlier builds refused such a session as `witness_attestation_unavailable`,
+  or as `witness_response_malformed` when the witness answered with an error
+  they did not recognise; a newer build offers that refusal again (the
+  malformed one only when it was approved, back to `approved`).
 - `witness-measurement-not-accepted`: the witness's evidence was fetched and
   verified, but it reports a measurement outside the accepted set. It is not
   retried, and nothing was sent. A person decides; a newer accepted list can
@@ -6165,7 +6179,7 @@ Takes a JSON object whose top-level keys must come from
 `approval_hold_secs`,
 `local_notifications`, `claude_root`, `codex_root`, `claude_source`,
 `codex_source`, `gemini_source`, `cline_source`, `opencode_source`,
-`trajectory_source`, `ironwire`,
+`antigravity_source`, `trajectory_source`, `ironwire`,
 `ironwire_attested_bodies`, `private_inference`,
 `private_inference_offer_seen`, `scrub_check`, `suggestions_enabled`,
 `settlement_estimate_enabled`, `missions_enabled`, `notifications_enabled`,
@@ -6174,7 +6188,7 @@ Takes a JSON object whose top-level keys must come from
 `max_uploads_per_day` and `max_bytes_per_day` (retired: accepted and
 ignored, see below), `insights_ledger_feed`,
 `insights_context_threshold`, `insights_counter_pass`,
-`insights_recap_card_enabled`, `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, `subscription_usage_claude_enabled`, `managed_terminal`, `managed_favorite_models`, `managed_cli_options`, `managed_folder_settings` --
+`insights_recap_card_enabled`, `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, `subscription_usage_gemini_on`, `subscription_usage_claude_enabled`, `managed_terminal`, `managed_favorite_models`, `managed_cli_options`, `managed_folder_settings` --
 a key this method does
 not recognize is
 refused outright (`bad_params` / `settings-unknown-field`), not silently
@@ -6243,16 +6257,21 @@ defaults and refusals.
 `managed_terminal` (string) is the terminal app a managed session opens
 in, one of this platform's ids and nothing else: on macOS `terminal`
 (the default), `ghostty`, `iterm2`, `kitty`, `wezterm`, `alacritty`, `warp`
-or `rex`; on Windows `windows_terminal` (the default); on Linux
-`gnome_terminal` (the default), `konsole`, `ghostty`, `kitty`, `wezterm` or
-`alacritty`. Another platform's id is refused like any other. Any other
+or `rex`; on Windows `windows_terminal` (the default) or `powershell`; on Linux
+`gnome_terminal` (the default), `ptyxis`, `konsole`, `xfce4_terminal`,
+`ghostty`, `kitty`, `wezterm`, `alacritty`, `foot` or `terminator`. Another
+platform's id is refused like any other. Any other
 value, `null` included, is `bad_params` / `settings-invalid-value`; no app name, path or command is ever accepted. A
 settings file holding a value this build does not know loads it as
 unrecognized: `managed_snapshot` then reports no `terminal_current` and no
 `terminal_destination`, a launch is refused, and nothing falls back to
-the default. `set_managed_terminal` writes the same setting. The managed
-snapshot's `capabilities` carries `terminal_current` (the chosen id, or
-`null`), `terminal_choices` (`[{id, name}]` of the offered apps found on
+the default. While `managed_terminal_chosen` is false and the default is
+not installed, the first installed app in picker order stands in for it,
+in the snapshot, a launch and tool setup alike; nothing is saved, and a
+terminal the person chose is never replaced. `set_managed_terminal` writes
+the same setting. The managed snapshot's `capabilities` carries
+`terminal_current` (the id a launch opens: the chosen one, the stand-in
+above, or `null`), `terminal_choices` (`[{id, name}]` of the offered apps found on
 this computer; empty under Flatpak), `terminal_destination` (the
 chosen app's name: where tool setup opens, and what the install and update
 hints and the picker name) and `launch_destination` (where a session opens:
@@ -6277,6 +6296,22 @@ with no herdr found, or with herdr not answering within 10 s, is refused with
 `managed-terminal-not-found`. Something at herdr's socket path this account
 cannot trust is refused with `managed-herdr-socket-untrusted`. A herdr older
 than socket protocol 22 is refused with `managed-unsupported-version`.
+
+The managed snapshot's `capabilities.daemon_on_host` (boolean) is `true`
+when the answering daemon runs outside a Flatpak sandbox. A Flatpak window
+attached to the host daemon over the host link
+(`$XDG_RUNTIME_DIR/trace-commons/daemon.sock`, see
+`docs/superpowers/specs/2026-11-17-linux-flatpak-host-daemon-design.md`)
+reads it; a daemon that omits it is treated as `false`. It gates nothing:
+Launch still follows `terminal_launch`, which the daemon computes from its
+own environment. The host link speaks this same contract and version; each
+connection must come from the daemon's own uid (`SO_PEERCRED`).
+
+`hello`'s `service_level` is how a shell tells a background service that is
+too old for it: `daemon::service::MIN_SERVICE_LEVEL` is the shell's minimum,
+and an absent level is below every minimum. The daemon reports no build
+version on the wire, and none is added: a shell compares what it needs, not
+release numbers.
 
 With `managed_terminal` set to `rex`, a launch whose Rex app does not connect
 within 10 s is refused with `managed-rex-not-ready`, and one whose `rex`
@@ -6468,11 +6503,23 @@ refused these two shapes -- a raw `set_settings` caller (another shell, or a
 future one) had no such floor and could persist a declaration nothing would
 ever actually route through.
 
-`claude_root` and `codex_root` each take a JSON string (a filesystem path)
-or `null` (clear the override, falling back to the conventional per-user
-location); setting either here only takes effect from the daemon's *next*
-supervisor tick onward -- the tick already scheduled or in flight when this
-call returns has already read the old value.
+`claude_root` and `codex_root` each take a JSON string (a filesystem path
+from the root) or `null` (clear the override, falling back to the
+conventional per-user location); setting either here only takes effect from
+the daemon's *next* supervisor tick onward -- the tick already scheduled or
+in flight when this call returns has already read the old value. A relative
+or empty path is `bad_params` / `settings-invalid-value` and changes
+nothing, as is a relative or empty `path` in a `watch` declaration for any
+`*_source` key: it would be read against whatever directory the daemon was
+started in. From the CLI, `daemon settings --set claude_root=` (an empty
+value) sends `null` and clears the folder; the same holds for `codex_root`.
+
+A folder declared for Claude Code or Codex (by `*_root` or `*_source`) that
+is the tool's home -- it holds a real `projects` (Claude Code) or `sessions`
+(Codex) folder, not a symlink -- is read at that store folder, even while
+the store is empty. The mapping is applied when the declaration is set,
+when the settings load, and on every pass, so a home declared before its
+store existed is read at the store once the store is made.
 
 A caller that needs the
 watcher to scan a non-default location from the very first tick -- most
@@ -6619,7 +6666,7 @@ state, the harness rows and the credential row:
   `state_running_answered_elsewhere`, `state_running_destination_unknown`,
   `state_running_elsewhere`,
   `state_port_in_use`, `state_start_failed`, `state_crashed`;
-- `quit_also_stops`, `write_unconfirmed`;
+- `write_unconfirmed`;
 - `settings_moved`, `tray_turn_off`, `tray_open_to_turn_on`;
 - `harnesses_title`, `harnesses_what`, `harnesses_spend_scope`,
   `harnesses_none_found`;
@@ -6720,7 +6767,7 @@ from some other path.
 
 | Field | Meaning |
 |---|---|
-| `eligibility` | `eligible` \| `ineligible_permanent` \| `ineligible_configuration` \| `unknown` |
+| `eligibility` | `eligible` \| `ineligible_permanent` \| `ineligible_configuration` \| `unknown` \| `status_unavailable` |
 | `eligibility_reason` | a stable label naming why, or absent |
 
 **`eligibility` is ABSENT -- not `unknown`, not null -- whenever the
@@ -6743,6 +6790,7 @@ not offered, and carries its reason.
 | `ineligible_permanent` | nothing the contributor changes will alter this | `eligibility_ineligible_permanent` | **none** |
 | `ineligible_configuration` | this session stays ineligible; a setting decides future ones | `eligibility_ineligible_configuration` | **none** |
 | `unknown` | not evaluated | `eligibility_unknown` | **none** |
+| `status_unavailable` | recorded as ineligible, but ingest has not answered whether it admits this account without per-session evidence (no usable account session, or a failed status read). Published only, never stored, and carries no `eligibility_reason` | "Status unavailable." | **none** |
 | anything else | the state could not be read | `eligibility_unknown` | **none** |
 
 The sentence, the tone and the control come from the shared Rust tables --
@@ -7053,10 +7101,12 @@ as `not_recorded` rather than inheriting a stale answer. Configs written before
 the record existed read the same way. The record is not an input to
 `input_fingerprint`.
 
-`local_filter` is present only when `route` is `local`: `none`, `near_ai`,
+`local_filter` is present only when `route` is `local`: `none`,
 `self_hosted`, `sidecar`, or `invalid` (a setting the redactor refuses to
-build, so nothing is sent). It is the config's `pii_filter` when set, and
-otherwise the environment's backend.
+build, so nothing is sent). It is the environment's backend. The retired
+client-side NEAR AI scan reads as `none` whatever an old config or the
+environment says, because the redactor never attaches it; `near_ai` is no
+longer sent.
 
 **What this does not report, because this client does not know it:** which
 privacy filter the witness itself calls (it is set in the configuration the
@@ -7931,36 +7981,21 @@ The CLI's `unenroll` (with `--yes` to skip its confirmation) calls this;
 `consent scopes` calls `set_consent_scopes` with the floor scope named, so an
 enrollment made with `login --default` leaves the consent hold.
 
-### `acknowledge_near_ai_notice`
+### `acknowledge_near_ai_notice` (retired)
 
-Records that the NEAR AI first-use privacy disclosure was shown to the
-contributor in a UI, and clears the `near-ai-notice-not-acknowledged` health
-label so the daemon will start using that filter. This is the only way an
-app-only contributor (one who never touches the CLI, which shows the same
-notice on stdout) can get past that gate. Because this asserts, on the
-caller's unverified word, that a disclosure was actually shown to someone,
-it is audited (`near-ai-notice-acknowledged`) -- an application must not
-call it without actually having shown the notice text first.
+Removed with the client-side NEAR AI second scan. A call gets the ordinary
+`unknown_method` / `unknown-method` answer, changes nothing and writes no
+audit row; no shipped shell calls it, because each gated the call on
+`near_ai_configured` (now always `false`) or on the
+`near-ai-notice-not-acknowledged` health label, which is never raised again.
+Older audit rows with the action `near-ai-notice-acknowledged` still render.
 
-Acknowledging also re-offers every session the gate had refused, and
-`reoffered` is how many. A session sent while the notice was outstanding is
-refused with `near-ai-notice-not-acknowledged`, which is a refusal about
-timing rather than about the session -- but a refused entry is never moved
-again, and the watcher does not re-offer a session whose file is unchanged,
-so without this those sessions were lost for good. They return as `Pending`
-with their old approval cleared, because that approval was given before the
-disclosure it depended on: an `auto_upload` folder re-approves them on the
-next poll, and any other folder asks again. A `queue_changed` event is
-published when any move.
-
-A refused entry whose file already has a live entry (the session grew while
-it sat refused, and the watcher offered the new content) is not revived: it
-is marked `superseded` with `session-changed-after-offer`, and is not counted
-in `reoffered`. The same step -- clear the label, re-offer, supersede -- also
-runs on every daemon tick once the notice marker exists, so a notice
-acknowledged through the CLI, which writes the marker without calling this
-method, gets the same result. It runs whether or not the daemon is paused,
-quiesced for an update, or in dry-run, since it sends nothing.
+A queue an older build wrote may still hold entries refused with
+`near-ai-notice-not-acknowledged`. The daemon re-offers them on every tick:
+they return to `Pending`, not approved, so whether they are sent is decided
+afresh by the contributor or by a standing grant. It runs whether or not the
+daemon is paused, quiesced for an update, or in dry-run, since it sends
+nothing.
 
 ### `near_ai_balance`
 
@@ -9394,7 +9429,6 @@ nothing for an interval that is not whole hours.
 | `pii-filter-unavailable` | filter configured but unreachable | yes |
 | `claim-mint-failed` | issuer refused or failed | yes |
 | `ingest-unreachable` | upload failed after retries | yes |
-| `near-ai-notice-not-acknowledged` | first-use notice not delivered interactively | yes |
 | `privacy-filter-canary-failed` | canary self-test failed | yes |
 | `queue-full` | queue at its configured maximum | no |
 | `witness-saturated` | approved sessions held because the privacy witness is at capacity; also the `reason_label` on each held entry | yes |
@@ -9414,16 +9448,15 @@ applies, the daemon shows the one with the **highest precedence** below,
 listed highest first:
 
 1. `not-logged-in`
-2. `near-ai-notice-not-acknowledged`
-3. `privacy-filter-canary-failed`
-4. `pii-filter-unavailable`
-5. `claim-mint-failed`
-6. `ingest-unreachable`
-7. `queue-full`
-8. `witness-saturated`
-9. `automatic-contribution-held`
-10. `admission-limit-reached`
-11. `session-too-large`
+2. `privacy-filter-canary-failed`
+3. `pii-filter-unavailable`
+4. `claim-mint-failed`
+5. `ingest-unreachable`
+6. `queue-full`
+7. `witness-saturated`
+8. `automatic-contribution-held`
+9. `admission-limit-reached`
+10. `session-too-large`
 
 `session-too-large` sits last on purpose: every label above it describes the
 daemon, and this one describes a single file on disk. It must never mask an
@@ -9993,8 +10026,10 @@ launcher on a saved key.
 
 ### `managed_tool_setup` — coding-tool installation and updates
 
-A local, explicit Terminal action, currently offered by native macOS when
-`managed_snapshot.capabilities.tool_setup` is true. Older daemons omit the
+A local, explicit Terminal action, offered when
+`managed_snapshot.capabilities.tool_setup` is true: on macOS, and on Linux
+outside a Flatpak sandbox (native macOS is the only shell that draws it
+today). Older daemons omit the
 optional capability and clients retain their official setup-guide links.
 
 Request parameters are exactly `tool: "claude" | "codex" | "opencode"` and
@@ -10013,9 +10048,13 @@ Fresh installs use the official standalone installers for Claude Code, Codex,
 and OpenCode's current V2 installer. Existing OpenCode installations use their
 own updater rather than being replaced by the fresh-install command. Updates preserve recognized
 Homebrew casks/npm prefixes; native Claude uses `update`, Codex uses its official
-installer, and OpenCode uses its own `upgrade`. The handoff uses the same bounded
+installer, and OpenCode uses its own `upgrade`. On macOS the handoff uses the same bounded
 AppleScript runner and selected Terminal/Ghostty/iTerm2 templates as managed
-sessions. The terminal stays open after the vendor command finishes. This does
+sessions. On Linux the chosen terminal is started with an argv vector, its own
+flags without a folder, then `/bin/bash`, `-lc` and the script as one element,
+as a session launch is. The script ends in a login shell (`$SHELL`, else
+`/bin/zsh` on macOS and `/bin/bash` on Linux), so the terminal stays open after
+the vendor command finishes. This does
 not change supported-version policy or auto-upgrade any tool on launch.
 
 Vendor references:
@@ -10041,6 +10080,9 @@ scope choice are required. Completion is bound to the tenant, ingest authority,
 device identity and local state directory. It survives a daemon restart but
 cannot finish another enrollment. Marker persistence precedes `status_changed`.
 Missing or invalid state does not produce a positive completion proof.
+The additive `status.setup_scope` field carries the same opaque fingerprint as
+`get_setup_status.scope`. It stays stable when data-use choices change, and
+`complete_setup` checks it before recording completion.
 
 Native shells accept this positive proof alongside their existing local
 completion marker. An absent field from an older daemon keeps the existing
@@ -10051,7 +10093,7 @@ an operating-system permission.
 
 ## Subscription usage
 
-`subscription_usage` returns `schema_version: "trace_commons.subscription_usage.v1"` and supported provider/login snapshots. Codex and Claude are each controlled by a setting, both on by default: `subscription_usage_codex_enabled` and `subscription_usage_claude_on`. A provider whose setting is off reports `enabled: false` with no logins, so a client must handle `enabled: false` for Claude as well as Codex. The legacy `subscription_usage_claude_enabled` field is cleanup-only and does not control availability. Opening views and background ticks do not acquire credentials.
+`subscription_usage` returns `schema_version: "trace_commons.subscription_usage.v1"` and supported provider/login snapshots. Codex, Claude, and Gemini are each controlled by a setting, all on by default: `subscription_usage_codex_enabled`, `subscription_usage_claude_on`, and `subscription_usage_gemini_on`. A provider whose setting is off reports `enabled: false` with no logins, so a client must handle `enabled: false` for Claude and Gemini as well as Codex. The legacy `subscription_usage_claude_enabled` field is cleanup-only and does not control availability. Opening views and background ticks do not acquire credentials.
 
 A provider has `provider`, `enabled`, `refreshing`, and `logins`. Each login has a local `id`, label, default-profile flag, observation state/reason, capture time, stale marker, optional `refreshing`, windows, nullable banked inventory and nullable `source`: `"api"` for figures from a provider endpoint or native app-server, `"cli"` for Claude figures read off the Claude Code CLI's `/usage` screen, `null` with no reading. Older daemons omit `source`. Windows carry lane, label, optional positive `duration_mins`, optional usage and reset fields. Missing values remain unknown and reset expiry invalidates old allowance.
 
@@ -10062,3 +10104,87 @@ Claude uses fixed OAuth profile/usage endpoints, stable account/organization evi
 Codex remains file-backed and refuses native-running/ambiguous-process or unsupported-storage cases. Its successful native renewal still requires a matching final identity/revision witness. Both providers use bounded sanitized failures and in-memory snapshots, limited to 128 logins. No credential, filesystem path, raw provider account identifier or raw provider error crosses IPC.
 
 Unenroll and managed-registry binding changes invalidate pending generations and held readings. A late native permission result cannot continue to HTTP after cancellation. Claude remains available for a future explicit Refresh; the absence of a Commons enrollment does not turn its usage reader into a background action. See [subscription usage](operator/subscription-usage.md).
+
+## Environment feature snapshots
+
+`feature_flags_snapshot` (empty parameters) returns the daemon-owned schema-1
+feature snapshot: environment, profile digest, daemon-instance UUID, increasing
+snapshot generation, sampled time, source, manifest revision/expiry/freshness,
+and flag decisions (`enabled`, `pending`, `capability_blocked`, `timing`), plus
+the per-machine layers above the environment decision: `local_overrides`
+(persisted choices, id to boolean; absence means follow the environment),
+`local_override_allowed` (id to whether a local choice is accepted: known
+product flags whose required capabilities this build has; never
+privacy-sensitive flags), `environment_variable_overrides` (choices read once
+at daemon start from `TRACE_COMMONS_FEATURE_FLAGS`, never persisted) and
+`environment_variable_error` (a stable label when that variable was present
+and rejected as a whole, else null). Precedence is environment variable, then
+local choice, then a valid signed manifest, then the compiled default.
+It does no networking or disk writes. `feature_flags_refresh` (empty parameters)
+returns `{"requested":true}` and schedules a coalesced anonymous refresh (at most
+one fetch start per 30 seconds; a sooner request is deferred, not dropped); it
+cannot accept a URL or flag values. Developer dry runs allow the snapshot read
+but refuse refresh. Neither method grants any operation authorization.
+
+`feature_flags_override_set` sets or clears one local choice. Parameters:
+`id`, `value` (`true`, `false`, or an explicit `null` to return to the
+environment decision; omitting it is refused), and the caller's
+`environment` and `profile_digest`, which must match the running daemon's.
+It persists the choice before applying it and returns the new snapshot,
+publishing `feature_flags_changed` when the generation advances. Errors:
+`feature-override-params-invalid` and `feature-profile-mismatch`
+(bad parameters), `feature-local-override-unavailable` (the flag does not
+accept a local choice), `feature-local-overrides-invalid` (the choices file on
+disk did not validate at startup; it is left untouched, and choices can be
+set again once it is fixed or removed and the daemon restarts), and
+`feature-local-override-write-failed`. A local choice never grants consent,
+folder access or upload permission.
+
+`feature_flags_changed` is an opt-in event, carrying `instance_id` and
+`generation`; subscribers declare that event in `accepts` and re-read the complete
+snapshot. It does not represent notification permission. Consumers also read on
+attach/start and after a subscription delivery gap. Missing methods on an older
+daemon mean unavailable flags; native clients must not invent local enables.
+See [feature flags](operator/feature-flags.md) for lifetime and offline behavior.
+## Claude Desktop Code connection
+
+These asynchronous methods own one connection separately from managed CLI
+sessions. They require an enabled `claude_desktop_private_ai` effective feature
+flag; missing or disabled flags refuse setup/export/restore. Disconnect remains
+available for cleanup. A live disable stops accepting requests, clears pending
+starts and preserves the saved binding for re-enable; account-policy changes
+still revoke it. They require no new trace collection consent:
+
+| Method | Parameters | Action |
+| --- | --- | --- |
+| `claude_desktop_status` | `{}` | Report safe connection metadata. |
+| `claude_desktop_configure` | `{ "model": string, "background_model"?: string }` | Replace the connection and rotate its local capability. Private AI must already be on and the NEAR AI inference credential present. Omitted background defaults to the main model. |
+| `claude_desktop_preset` | `{}` | Return variables for explicit copy into Claude's saved environment. |
+| `claude_desktop_disconnect` | `{}` | Stop accepting requests and revoke the saved environment before replying. |
+
+Every successful result is `{ "state": string, "observed": boolean,
+"copy": { string: string }, "model"?: string, "background_model"?: string,
+"environment"?: string }`. States are `disconnected`, `ready`, `observed`,
+`unavailable`, `sign_in_required`, and `disabled`. `environment` appears only
+on a successful explicit configure/preset action. Status and disconnect never
+return a port, project capability, control token or inference credential.
+Unknown parameters are refused. Unsupported or unavailable model selection
+returns `unavailable`, without a preset.
+
+`copy` owns `title`, `setup`, `save`, `copy`, `disconnect`, `main_model`,
+`background_model`, all six `status_<state>` keys, `instructions`, and `error`.
+Shells use this shared table for the ordinary tool row and setup sheet.
+
+Connection metadata is atomically persisted at mode 0600, including a SHA-256
+binding to the non-expiring inference key; it never contains that key. Normal
+daemon restart retains the port and opaque Vertex project capability. Credential
+withdrawal/change, Private AI off and developer dry run revoke the binding.
+Concurrent configure, disconnect, shutdown and credential changes cancel stale
+startup generations rather than publishing them afterward. Shutdown closes the
+listener within the existing bounded cleanup wait while accepted calls drain in
+retained cleanup tasks.
+
+`observed` requires a completed successful inference ledger row for one of the
+selected served models. Token counts, attempts, listener readiness, failed calls
+and cancellation do not establish observation. The ledger is preserved for
+Insights; bodies and token capture stay off. See [Claude Desktop setup](claude-desktop.md).

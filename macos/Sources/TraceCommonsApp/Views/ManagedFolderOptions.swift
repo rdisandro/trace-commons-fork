@@ -102,8 +102,10 @@ struct ManagedFolderOptions: View {
                 get: { draft.model ?? "" }, set: { draft.model = $0.isEmpty ? nil : $0 }))
         }
         if supportsFolderSettings {
-            GlassTextField(model.managedText("cli_options_label"), text: $draft.cliOptions)
-                .helpIfAny(model.managedText("cli_options_tooltip"))
+            if !ManagedSurface.showsSandboxSection(for: tool) {
+                GlassTextField(model.managedText("cli_options_label"), text: $draft.cliOptions)
+                    .helpIfAny(model.managedText("cli_options_tooltip"))
+            }
             Toggle(model.managedText("collect_managed_trace"), isOn: $draft.collectTraces)
                 .toggleStyle(GlassToggleStyle(.settings))
             Text(model.managedText("managed_collection_scope"))
@@ -225,9 +227,15 @@ struct ManagedFolderOptions: View {
     /// then a picker of the models no less private than the main model.
     private var backgroundPicker: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
-            Text(model.managedText("background_model_title"))
-                .glassType(GlassTokens.TypeScale.eyebrow)
-                .foregroundStyle(GlassColor.textTertiary)
+            let title = model.managedText("background_model_title")
+            HStack(spacing: GlassTokens.Space.s2) {
+                Text(title)
+                    .glassType(GlassTokens.TypeScale.eyebrow)
+                    .foregroundStyle(GlassColor.textTertiary)
+                // What the background model is (owner, 2026-11-11).
+                GlassInfoButton(SessionReviewCard.moreAbout(title),
+                                text: model.managedText("background_model_info"))
+            }
             GlassPicker(model.managedText("background_model_choice"), selection: Binding(
                 get: { draft.backgroundModel ?? ManagedSurface.defaultModel },
                 set: { draft.chooseBackground($0.flatMap { $0.isEmpty ? nil : $0 }) }),

@@ -21,6 +21,8 @@ the link.
 
 | If you are... | Start with |
 |---|---|
+| Enabling or disabling client features by environment | [`./feature-flags.md`](./feature-flags.md) |
+| Crawling, signing and publishing the public Skills catalog | [`./skills-catalog.md`](./skills-catalog.md) |
 | First-time deploying `trace-commons-server` | [`./deployment.md`](./deployment.md) |
 | Bringing up the GCP pilot end-to-end | [`./pilot-gcp-deployment.md`](./pilot-gcp-deployment.md) |
 | Standing up the pilot operator dashboard | [`./pilot-dashboard.md`](./pilot-dashboard.md) |
@@ -40,6 +42,7 @@ the link.
 | Smoke-testing a move to the versioned pipeline, stage by stage | [`./pipeline-smoke-tests.md`](./pipeline-smoke-tests.md) |
 | Preparing offline anonymized pilot response projections | [`./network-recording-projections.md`](./network-recording-projections.md) |
 | Verifying the contributor apps before tagging a release | [`./client-end-to-end-verification.md`](./client-end-to-end-verification.md) |
+| Releasing the Windows app again: inputs, signing, where it publishes, and the 2026-11-19 trial | [`./windows-app-release-checklist.md`](./windows-app-release-checklist.md) |
 | Running the model bake-off | [`./calibration.md`](./calibration.md) (Phase 0) + [`./agent-traces-bakeoff-run.md`](./agent-traces-bakeoff-run.md) |
 | Building or admitting a bake-off corpus | [`./corpus-validity-battery.md`](./corpus-validity-battery.md) |
 | Handling an A2.6 bake-off result | [`./a26-bakeoff-result-handler.md`](./a26-bakeoff-result-handler.md) |
@@ -71,6 +74,7 @@ the link.
 | A tenant's audited writes fail after a file append failed in required-mirror mode | [`./audit-trail-forensics.md#repairing-a-required-mirror-lockout`](./audit-trail-forensics.md#repairing-a-required-mirror-lockout) |
 | Reading hash-only error classes from logs | [`./hash-only-logging.md`](./hash-only-logging.md) |
 | Interpreting `/v1/admin/operational-summary` | [`./operational-summary.md`](./operational-summary.md) |
+| Rechecking held pipeline privacy evidence without modifying a pass | [`./privacy-review-recheck.md`](./privacy-review-recheck.md) |
 | Checking whether a background driver is alive | [`./driver-liveness.md`](./driver-liveness.md) |
 | Running or scheduling admin drills | [`./drills.md`](./drills.md) |
 | Proving the NEAR AI inference endpoint is the enclave you pinned | [`./near-attestation-drill.md`](./near-attestation-drill.md) |
@@ -83,6 +87,7 @@ the link.
 | Deploying the redaction witness on dstack (this project's first CVM) | [`../../deploy/witness/README.md`](../../deploy/witness/README.md) |
 | Load-testing the redaction witness locally | [`./witness-load-testing.md`](./witness-load-testing.md) |
 | Seeing when the redaction witness is overloaded and blocking uploads | [`./witness-monitor.md`](./witness-monitor.md) |
+| Retiring old witness measurements after an upgrade's rollback window | [`./witness-measurement-retirement.md`](./witness-measurement-retirement.md) |
 | Looking up an env var | [`./env-reference.md`](./env-reference.md) |
 | Driving review / admin / worker / tenant workflows from a CLI | [`./operator-binaries.md`](./operator-binaries.md) |
 | Working the quarantine queue (review, release, contributor notification) | [`./quarantine-review.md`](./quarantine-review.md) |

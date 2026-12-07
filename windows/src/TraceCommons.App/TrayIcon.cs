@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 
 namespace TraceCommons.App;
 
@@ -28,10 +29,12 @@ namespace TraceCommons.App;
 /// ships real transcripts and is unrecoverable.
 /// </para>
 /// <para>
-/// <b>The interruption budget.</b> <see cref="ShowDigest"/> is the only path
-/// in this app that can interrupt, and it is gated by
-/// <see cref="DigestCadence"/> on top of the daemon's own spacing. See that
-/// class for why there are two gates.
+/// <b>The interruption budget.</b> <see cref="ShowDigest"/> and
+/// <see cref="ShowNotice"/> are the only paths in this app that can
+/// interrupt. The digest is gated by <see cref="DigestCadence"/> on top of
+/// the daemon's own spacing (see that class for why there are two gates); a
+/// re-engagement notice is the daemon's alone, under its per-kind switches
+/// and caps (daemon/reengage.rs), as on the Mac.
 /// </para>
 /// <para>
 /// <b>Its own window, not the app's.</b> A tray icon needs an HWND to send
@@ -49,9 +52,37 @@ public sealed class TrayIcon : IDisposable
     /// <summary>Raised when the contributor asks for the window.</summary>
     public event Action? OpenRequested;
 
+    /// <summary>
+    /// A click on the balloon itself. The window decides what that means:
+    /// a re-engagement notice's default action, otherwise raising the window.
+    /// </summary>
+    public event Action? BalloonClicked;
+
+    /// <summary>
+    /// A click on the icon itself: the flyout opens (W13; the Mac's menu-bar
+    /// item opens its panel). Without a listener, the click opens the window
+    /// as it always did.
+    /// </summary>
+    public event Action<(int X, int Y)>? FlyoutRequested;
+
+    /// <summary>The menu's header line, the tray's own sentence of what is owed.</summary>
+    public string HeaderLine => _model.MenuHeader;
+
+    /// <summary>The menu's week line.</summary>
+    public string WeekLine => _menu.WeekText;
+
+    /// <summary>The Private AI state line, when the menu shows one.</summary>
+    public string? PrivateAILine => _privateInference.Available ? _privateInference.StateText : null;
+
+    /// <summary>The drawn mark's tooltip clause from the core, while a mark is drawn.</summary>
+    public string? MarkTooltip => _markWords?.Tooltip;
+
     public event Action? ReviewRequested;
 
     public event Action? SettingsRequested;
+
+    /// <summary>The About row (spec W24-D1 (a)).</summary>
+    public event Action? AboutRequested;
 
     /// <summary>Raised when the contributor asks for the model-calls destination.</summary>
     public event Action? PrivateInferenceRequested;
@@ -94,6 +125,13 @@ public sealed class TrayIcon : IDisposable
     /// </remarks>
     public event Action? QuitRequested;
 
+    /// <summary>
+    /// Raised after the icon was added again because the taskbar was made
+    /// again (<see cref="_taskbarCreated"/>): the window feeds it the current
+    /// state, which it may have skipped while the icon was absent.
+    /// </summary>
+    public event Action? Readded;
+
     private const uint CallbackMessage = WM_APP + 1;
     private const uint IconId = 1;
 
@@ -107,14 +145,37 @@ public sealed class TrayIcon : IDisposable
     private const int MenuIdResume = 13;
     private const int MenuIdPrivateInference = 14;
     private const int MenuIdPrivateInferenceAction = 15;
+    private const int MenuIdAbout = 16;
 
     private readonly WndProc _wndProc;
+
+    /// <summary>
+    /// The shell's "TaskbarCreated" message, broadcast to every top-level
+    /// window when explorer.exe starts its taskbar: after it crashed or was
+    /// restarted, and at sign-in when this app started before the taskbar.
+    /// The notification area forgets every icon then; an app that does not
+    /// add its icon again on this message has none until it restarts (test
+    /// box, 2026-11-20: explorer restarted, the icon was gone for good).
+    /// </summary>
+    private readonly uint _taskbarCreated;
+
+    /// <summary>The pixel size the current icon was drawn at.</summary>
+    private int _drawnSize;
     private readonly string _className;
     private IntPtr _hwnd;
     private IntPtr _hIcon;
     private ushort _classAtom;
     private bool _added;
     private TrayModel _model = TrayModel.Compute(null, isPaused: false, isHealthy: true);
+
+    /// <summary>What the icon draws: the Mac's menu-bar strip without its bars (W12).</summary>
+    private Strip _strip = Strip.Loading;
+
+    /// <summary>The core's words for the drawn mark, while one is drawn.</summary>
+    private StripMarkWords? _markWords;
+
+    /// <summary>Seconds into a credit arrival's celebration, or null at rest.</summary>
+    private double? _burst;
     private TrayMenuModel _menu = TrayMenuModel.Compute(
         new DaemonStatus(),
         Array.Empty<QueueEntry>(),
@@ -141,6 +202,7 @@ public sealed class TrayIcon : IDisposable
         // alive. The same rule the subscribe callback in TcDaemon follows,
         // and the same crash if it is dropped.
         _wndProc = OnMessage;
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
         // Unique per instance. A class name is process-global, and
         // RegisterClassEx fails on a duplicate -- which would silently cost
@@ -179,26 +241,81 @@ public sealed class TrayIcon : IDisposable
     /// The menu model has already reduced entries to daemon-derived project
     /// labels, counts and sizes. It has no path or trace-content field.
     /// </remarks>
-    public void Update(TrayMenuModel menu, bool isHealthy)
+    public void Update(TrayMenuModel menu, bool isHealthy, Strip strip, StripMarkWords? markWords)
     {
         ArgumentNullException.ThrowIfNull(menu);
 
         TrayModel model = TrayModel.Compute(menu.DecisionsOwed, menu.IsPaused, isHealthy);
         _model = model;
         _menu = menu;
+        _strip = strip;
+        _markWords = markWords;
 
         if (!_added)
         {
             return;
         }
 
+        Redraw(withTip: true);
+    }
+
+    /// <summary>The strip alone, as when the status could not be read: the menu keeps its last model.</summary>
+    public void ShowStrip(Strip strip, StripMarkWords? markWords)
+    {
+        _strip = strip;
+        _markWords = markWords;
+        if (_added)
+        {
+            Redraw(withTip: true);
+        }
+    }
+
+    /// <summary>
+    /// Draws the icon <paramref name="elapsed"/> seconds into a credit
+    /// arrival, or at rest for null (<c>GlassMenuBarStrip.creditBurst</c>).
+    /// The tooltip does not change: a credit arrival adds no words.
+    /// </summary>
+    public void ShowCreditFrame(double? elapsed)
+    {
+        if (_burst == elapsed)
+        {
+            return;
+        }
+
+        _burst = elapsed;
+        if (_added)
+        {
+            Redraw(withTip: false);
+        }
+    }
+
+    /// <summary>
+    /// The tooltip: the shell's sentence, then the drawn mark's sentence
+    /// from the core, whole (<c>MenuPanelStatus.markAccessibility</c>,
+    /// MenuBarGlassPanel.swift:874-877). The tooltip is also what a screen
+    /// reader reads for a tray icon.
+    /// </summary>
+    private string Tooltip =>
+        Clamp(TrayStrip.MarkAccessibility(_model.Tooltip, _markWords), TrayModel.MaxTooltipLength);
+
+    /// <summary>A system setting changed (<see cref="SystemSettingWatch"/>): the mark is drawn again in the taskbar's ink.</summary>
+    public void RedrawForSettings()
+    {
+        if (_added)
+        {
+            Redraw(withTip: false);
+        }
+    }
+
+    private void Redraw(bool withTip)
+    {
         IntPtr previous = _hIcon;
-        _hIcon = CreateMarkIcon(model.State);
+        _hIcon = CreateMarkIcon();
 
         var data = NewData();
-        data.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        data.uFlags = withTip ? NIF_ICON | NIF_TIP | NIF_SHOWTIP : NIF_ICON;
         data.hIcon = _hIcon;
-        data.szTip = model.Tooltip;
+        data.szTip = withTip ? Tooltip : string.Empty;
         Shell_NotifyIcon(NIM_MODIFY, ref data);
 
         // Destroyed only after the shell has been handed the replacement, so
@@ -244,8 +361,18 @@ public sealed class TrayIcon : IDisposable
     /// </para>
     /// </remarks>
     /// <returns>Whether a notification was actually shown.</returns>
-    public bool ShowDigest(string body)
+    public bool ShowDigest(string body) => ShowNotice(DigestText.Title, body);
+
+    /// <summary>
+    /// Shows a balloon with <paramref name="title"/> and
+    /// <paramref name="body"/>, unchanged but for the shell's length limits.
+    /// A re-engagement notice's words are the daemon's; a balloon carries no
+    /// buttons, so a click is its default action and ignoring it is Not now.
+    /// </summary>
+    /// <returns>Whether a notification was actually shown.</returns>
+    public bool ShowNotice(string title, string body)
     {
+        ArgumentNullException.ThrowIfNull(title);
         ArgumentNullException.ThrowIfNull(body);
 
         if (!_added)
@@ -256,7 +383,7 @@ public sealed class TrayIcon : IDisposable
         var data = NewData();
         data.uFlags = NIF_INFO;
         data.szInfo = Clamp(body, 255);
-        data.szInfoTitle = Clamp(DigestText.Title, 63);
+        data.szInfoTitle = Clamp(title, 63);
 
         // NIIF_NONE: no system icon in the balloon. NIIF_USER would show the
         // tray icon, which at balloon size is the mark stretched from 16px
@@ -324,7 +451,7 @@ public sealed class TrayIcon : IDisposable
         return CreateWindowEx(
             0,
             _className,
-            "Near.ai",
+            TraceCommons.Interop.Shell.MonitorWords.AppName,
             WS_POPUP,
             0, 0, 0, 0,
             IntPtr.Zero,
@@ -335,15 +462,18 @@ public sealed class TrayIcon : IDisposable
 
     private bool AddIcon()
     {
-        _hIcon = CreateMarkIcon(_model.State);
+        _hIcon = CreateMarkIcon();
 
         var data = NewData();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = CallbackMessage;
         data.hIcon = _hIcon;
-        data.szTip = _model.Tooltip;
+        data.szTip = Tooltip;
 
-        if (!Shell_NotifyIcon(NIM_ADD, ref data))
+        // NIM_ADD fails when the shell still holds the icon (a
+        // TaskbarCreated that did not forget it); updating it in place is
+        // then what is wanted, and it proves the icon is present.
+        if (!Shell_NotifyIcon(NIM_ADD, ref data) && !Shell_NotifyIcon(NIM_MODIFY, ref data))
         {
             return false;
         }
@@ -372,6 +502,46 @@ public sealed class TrayIcon : IDisposable
 
     private IntPtr OnMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
     {
+        if (_taskbarCreated != 0 && message == _taskbarCreated && !_disposed)
+        {
+            // The new taskbar holds no icon of ours, whatever _added says.
+            IntPtr previous = _hIcon;
+            _added = AddIcon();
+            if (previous != IntPtr.Zero && previous != _hIcon)
+            {
+                DestroyIcon(previous);
+            }
+
+            if (_added)
+            {
+                Readded?.Invoke();
+            }
+
+            return IntPtr.Zero;
+        }
+
+        // The display scale changed: Windows broadcasts these to every
+        // top-level window, this hidden one included (it gets no
+        // WM_DPICHANGED). Drawn again a moment later, once the taskbar has
+        // laid itself out at the new scale: an icon handed over at once was
+        // copied at the old size and stretched (test box, 2026-11-20). Only
+        // when the size moved.
+        if ((message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE) && _added && !_disposed)
+        {
+            SetTimer(_hwnd, ScaleTimerId, ScaleSettleMilliseconds, IntPtr.Zero);
+        }
+
+        if (message == WM_TIMER && wParam == ScaleTimerId)
+        {
+            KillTimer(_hwnd, ScaleTimerId);
+            if (_added && !_disposed && IconSize() != _drawnSize)
+            {
+                Redraw(withTip: false);
+            }
+
+            return IntPtr.Zero;
+        }
+
         if (message == CallbackMessage)
         {
             // Version 4 packing: the notification is the low word of lParam.
@@ -381,18 +551,32 @@ public sealed class TrayIcon : IDisposable
             {
                 case NIN_SELECT:
                 case NIN_KEYSELECT:
+                    // A click on the icon opens the flyout, which only
+                    // re-houses what the tray says and leads into the app.
+                    // The icon's anchor, from wParam: after a keyboard select
+                    // the cursor can be anywhere (checklist M3).
+                    if (FlyoutRequested is { } flyout)
+                    {
+                        flyout(TrayAnchor.From(wParam.ToInt64(), ToolWindows.Cursor()));
+                    }
+                    else
+                    {
+                        OpenRequested?.Invoke();
+                    }
+
+                    return IntPtr.Zero;
+
                 case NIN_BALLOONUSERCLICK:
-                    // A click on the icon or on the digest balloon. The only
-                    // thing either does is raise the window.
-                    OpenRequested?.Invoke();
+                    // A click on the balloon: the window decides, and
+                    // nothing it can decide sends a trace.
+                    BalloonClicked?.Invoke();
                     return IntPtr.Zero;
 
                 case WM_CONTEXTMENU:
                     // Cursor position is in wParam under version 4, in screen
                     // coordinates already.
-                    ShowMenu(
-                        (short)(wParam.ToInt64() & 0xFFFF),
-                        (short)(wParam.ToInt64() >> 16 & 0xFFFF));
+                    (int x, int y) = TrayAnchor.From(wParam.ToInt64(), ToolWindows.Cursor());
+                    ShowMenu(x, y);
                     return IntPtr.Zero;
             }
         }
@@ -516,8 +700,10 @@ public sealed class TrayIcon : IDisposable
                 AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
             }
 
-            AppendMenu(menu, MF_STRING, MenuIdOpen, "Open Near.ai");
+            AppendMenu(menu, MF_STRING, MenuIdOpen, $"Open {TraceCommons.Interop.Shell.MonitorWords.AppName}");
             AppendMenu(menu, MF_STRING, MenuIdSettings, "Settings");
+            // About (spec W24-D1 (a)), in the core's words.
+            AppendMenu(menu, MF_STRING, MenuIdAbout, AboutLines.Title);
 
             AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
             AppendMenu(menu, MF_STRING, MenuIdQuit, "Quit…");
@@ -548,6 +734,10 @@ public sealed class TrayIcon : IDisposable
 
                 case MenuIdSettings:
                     SettingsRequested?.Invoke();
+                    break;
+
+                case MenuIdAbout:
+                    AboutRequested?.Invoke();
                     break;
 
                 case MenuIdPrivateInference:
@@ -596,57 +786,57 @@ public sealed class TrayIcon : IDisposable
     }
 
     /// <summary>
+    /// The small-icon size at the DPI of the monitor the notification area is
+    /// on. Not this class's own window's DPI: that window is never shown, and
+    /// a hidden window keeps the DPI it was created at, so after the display
+    /// scale changed the icon stayed a 16-pixel raster stretched to 20 (test
+    /// box, 2026-11-20, 100 to 125 percent).
+    /// </summary>
+    private int IconSize()
+    {
+        uint dpi = 0;
+        IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+        if (taskbar != IntPtr.Zero)
+        {
+            IntPtr monitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTOPRIMARY);
+            if (monitor == IntPtr.Zero || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out dpi, out _) != 0)
+            {
+                dpi = 0;
+            }
+        }
+
+        if (dpi == 0 && _hwnd != IntPtr.Zero)
+        {
+            dpi = GetDpiForWindow(_hwnd);
+        }
+
+        int size = GetSystemMetricsForDpi(SM_CXSMICON, Math.Max(96u, dpi));
+        return size > 0 ? size : 16;
+    }
+
+    /// <summary>
     /// Rasterizes the mark at the current small-icon size and turns it into
     /// an HICON.
     /// </summary>
     /// <remarks>
-    /// The pixels come from <see cref="MarkRaster"/>, which is in the
+    /// The pixels come from <see cref="TrayStrip"/>, which is in the
     /// platform-neutral assembly and is unit-tested; everything here is the
     /// GDI ceremony of getting a byte array into an icon handle.
     /// </remarks>
-    private IntPtr CreateMarkIcon(TrayIconState state)
+    private IntPtr CreateMarkIcon()
     {
-        int dpi = _hwnd != IntPtr.Zero ? (int)GetDpiForWindow(_hwnd) : 96;
-        int size = GetSystemMetricsForDpi(SM_CXSMICON, (uint)Math.Max(96, dpi));
-        if (size <= 0)
-        {
-            size = 16;
-        }
+        int size = IconSize();
+        _drawnSize = size;
 
-        bool lightTaskbar = IsTaskbarLight();
-
-        // Single ink, following the taskbar rather than the app window.
-        // Windows does not recolour a tray icon the way macOS recolours a
-        // template image, so the app has to pick, and the surface it sits on
-        // is the taskbar. tc_ink for that scheme, from the same palette
-        // DesignSystem.xaml holds.
-        uint ink = lightTaskbar ? 0xFF20241FU : 0xFFE8EAE3U;
-
-        uint? dot = state switch
-        {
-            // The brand accent (TcAccentBrush in BrandTokens.xaml, generated
-            // from design-tokens/glass.tokens.json; BrandTokensTests holds
-            // these literals to it): something is waiting for you. The spec
-            // asks for a numeric badge here; a 16px tray icon cannot carry
-            // two legible digits, so the count lives in the tooltip and in
-            // the menu header, both of which a screen reader can also read,
-            // and the icon carries only "there is something".
-            TrayIconState.Attention => lightTaskbar ? 0xFF6D14F3U : 0xFF8A3DFFU,
-
-            // The spec says an amber dot. This design system has no amber;
-            // statusOutside (TcStatusOutsideBrush, which the coral keys now
-            // carry) is its "something went wrong" ink, and inventing a
-            // token for one 3px dot would put a colour in the product that
-            // no other surface uses.
-            TrayIconState.Unhealthy => lightTaskbar ? 0xFFD0342CU : 0xFFFF6B6BU,
-
-            // Paused and idle carry no dot. Paused is "struck through" in the
-            // spec; a strike at 16px is a smear, and the tooltip says
-            // "Paused." in words.
-            _ => null,
-        };
-
-        byte[] pixels = MarkRaster.Render(size, ink, dot);
+        // The Mac's strip in the logo kit's single ink for the bar it sits
+        // on: white on a dark taskbar, black on a light one (menuItemMark),
+        // its badge cut from that ink and never red, the news ring (macOS
+        // and GTK now draw a solid dot; not yet ported here) and halo
+        // in purpleText, the attention capsule in menuModeNever. Every
+        // colour is a generated token (HomeTrayInks); the taskbar, not the
+        // app window, decides which appearance, as Windows does not recolour
+        // a tray icon.
+        byte[] pixels = TrayStrip.Render(_strip, darkTaskbar: !IsTaskbarLight(), size, _burst).ToBgra();
         return IconFromPixels(pixels, size);
     }
 
@@ -659,7 +849,10 @@ public sealed class TrayIcon : IDisposable
     /// follows the system one. Absent or unreadable means the Windows
     /// default, which is a dark taskbar.
     /// </remarks>
-    private static bool IsTaskbarLight()
+    internal static bool IsTaskbarLight() => SystemSettingWatch.TaskbarLight;
+
+    /// <summary>The registry read behind <see cref="IsTaskbarLight"/>, made once and on each setting change (<see cref="SystemSettingWatch"/>).</summary>
+    internal static bool ReadTaskbarLight()
     {
         try
         {
@@ -683,14 +876,14 @@ public sealed class TrayIcon : IDisposable
     /// <c>CreateIconIndirect</c> still demands an <c>hbmMask</c>, and a
     /// non-zero one would punch holes through the anti-aliasing.
     /// </remarks>
-    private static IntPtr IconFromPixels(byte[] pixels, int size)
+    internal static IntPtr IconFromPixels(byte[] pixels, int size)
     {
         var header = new BITMAPINFOHEADER
         {
             biSize = Marshal.SizeOf<BITMAPINFOHEADER>(),
             biWidth = size,
 
-            // Negative: top-down, matching the order MarkRaster writes rows
+            // Negative: top-down, matching the order PixelCanvas writes rows
             // in. A positive height would render the mark upside down, which
             // on a symmetric-looking mark is the kind of bug that ships.
             biHeight = -size,
@@ -755,6 +948,13 @@ public sealed class TrayIcon : IDisposable
 
     private const uint WM_APP = 0x8000;
     private const uint WM_CONTEXTMENU = 0x007B;
+    private const uint WM_DISPLAYCHANGE = 0x007E;
+    private const uint WM_TIMER = 0x0113;
+    private static readonly IntPtr ScaleTimerId = new(0x7463);
+    private const uint ScaleSettleMilliseconds = 1000;
+    private const uint WM_SETTINGCHANGE = 0x001A;
+    private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+    private const int MDT_EFFECTIVE_DPI = 0;
     private const uint NIN_SELECT = 0x0400;
     private const uint NIN_KEYSELECT = 0x0401;
     private const uint NIN_BALLOONUSERCLICK = 0x0405;
@@ -874,6 +1074,25 @@ public sealed class TrayIcon : IDisposable
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
+
+    [DllImport("user32.dll")]
+    private static extern UIntPtr SetTimer(IntPtr hwnd, IntPtr id, uint elapse, IntPtr proc);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool KillTimer(IntPtr hwnd, IntPtr id);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
+    private static extern IntPtr FindWindow(string className, string? windowName);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+    private static extern uint RegisterWindowMessage(string name);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterClassExW")]
     private static extern ushort RegisterClassEx(ref WNDCLASSEX wc);

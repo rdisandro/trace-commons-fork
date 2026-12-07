@@ -37,6 +37,12 @@ public sealed class QueueGroupViewModel
     public string ProjectLabel => _group.ProjectLabel;
 
     /// <summary>
+    /// The folder's own name. A ListViewItem's accessible name falls back to
+    /// its item's ToString(), which was this type's full name.
+    /// </summary>
+    public override string ToString() => ProjectLabel;
+
+    /// <summary>
     /// The project's folder, <c>~</c>-abbreviated, beneath the label.
     /// </summary>
     /// <remarks>
@@ -75,6 +81,9 @@ public sealed class QueueGroupViewModel
     /// history.
     /// </summary>
     public bool ShowSubmitAll => _group.ShowSubmitAll;
+
+    /// <summary>How many traces Submit all sends: the daemon's contributable count.</summary>
+    public int OfferedCount => _group.OfferedCount;
 
     /// <summary>"Submit all (3)" -- the header action's label, when shown.</summary>
     public string SubmitAllText =>

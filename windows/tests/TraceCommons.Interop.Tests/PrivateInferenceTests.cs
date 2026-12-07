@@ -368,19 +368,18 @@ public class PrivateInferenceTests
     }
 
     /// <summary>
-    /// The quit sentence is added only while the switch is on, and it is the
-    /// payload's words rather than this shell's.
+    /// Quitting asks about Private AI only when the core says quitting would
+    /// stop it: while the switch is on, or while it is still stopping, and
+    /// never for a listener another app runs.
     /// </summary>
     [Fact]
-    public void TheQuitSentenceIsOnlyAddedWhenTheSwitchIsOn()
+    public void QuitStopsPrivateAIOnlyWhenTheCoreSaysSo()
     {
-        PrivateInferenceCopy copy = Copy();
-        Assert.Null(PrivateInferenceSurface.QuitDetail(on: false, State(string.Empty), copy));
-        Assert.Null(PrivateInferenceSurface.QuitDetail(on: true, State(string.Empty), null));
-        Assert.Equal(copy.QuitAlsoStops, PrivateInferenceSurface.QuitDetail(on: true, State(string.Empty), copy));
-        Assert.Equal(copy.QuitAlsoStops, PrivateInferenceSurface.QuitDetail(false, State("stopping"), copy));
-        Assert.Null(PrivateInferenceSurface.QuitDetail(true, State("running_elsewhere"), copy));
-        Assert.Null(PrivateInferenceSurface.QuitDetail(true, State("off"), copy));
+        Assert.False(PrivateInferenceSurface.QuitStops(on: false, State(string.Empty)));
+        Assert.True(PrivateInferenceSurface.QuitStops(on: true, State(string.Empty)));
+        Assert.True(PrivateInferenceSurface.QuitStops(false, State("stopping")));
+        Assert.False(PrivateInferenceSurface.QuitStops(true, State("running_elsewhere")));
+        Assert.False(PrivateInferenceSurface.QuitStops(true, State("off")));
     }
 
     /// <summary>
@@ -437,7 +436,9 @@ public class PrivateInferenceTests
     {
         string markup = File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "MainWindow.xaml.txt"));
-        int start = markup.IndexOf("HasPrivateInferenceOffer", StringComparison.Ordinal);
+        // The card is in the window's notice stack (W2): its presence is the
+        // stack's (MainWindow.Shell.cs PresentNotices), its words still bound.
+        int start = markup.IndexOf("x:Name=\"PrivateAIOfferCard\"", StringComparison.Ordinal);
         Assert.True(start >= 0, "the offer card is not in the main window");
         int end = markup.IndexOf("</Border>", start, StringComparison.Ordinal);
         Assert.True(end > start, "the offer card's border does not close");
@@ -527,7 +528,7 @@ public class PrivateInferenceTests
             StringComparison.Ordinal);
 
         string markup = File.ReadAllText(
-            Path.Combine(AppContext.BaseDirectory, "PrivateInferenceView.xaml.txt"));
+            Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App/Controls/PrivateInferenceSettingsView.xaml.txt"));
 
         // The refusal wears the refusal colour, and the exposure sentence is
         // beside the switch as well as in the offer.
@@ -675,8 +676,7 @@ public class PrivateInferenceTests
     }
 
     /// <summary>
-    /// Not one string literal lives in either view model's private-inference
-    /// region.
+    /// No product wording lives in the main view model's Private AI offer.
     ///
     /// The surface scan above covers PrivateInferenceSurface.cs, and a
     /// paraphrase would never go there -- it would go where the sentence is
@@ -685,7 +685,7 @@ public class PrivateInferenceTests
     /// here"</c>. That renders, it is friendlier, it is wrong, and it passes
     /// every other test in this file.
     ///
-    /// Both regions legitimately contain NO literals at all -- they are
+    /// The region contains no literals. It uses
     /// nameof, payload reads and shared-surface calls -- so the allowed set is
     /// empty rather than curated. Comments are stripped first: the prose in
     /// them quotes words on purpose.
@@ -695,10 +695,6 @@ public class PrivateInferenceTests
         "MainViewModel.cs.txt",
         "// --- The offer to answer model calls on this computer",
         "// Approved sessions held because the privacy witness is busy.")]
-    [InlineData(
-        "ContributorSettingsViewModel.cs.txt",
-        "// Answering model calls on this computer. The switch, the exposure",
-        "<summary>Whether the witness actions may be pressed.</summary>")]
     public void NoWordingIsAuthoredInThePrivateInferenceViewModels(
         string file, string opens, string closes)
     {
@@ -724,16 +720,18 @@ public class PrivateInferenceTests
     }
 
     /// <summary>
-    /// The managed card's Sign in starts the ceremony with no provider (owner,
-    /// 2026-11-02): the login is chosen on the browser page, so the view holds
-    /// no selector and the start call carries no argument.
+    /// The sign-in starts the ceremony with no provider (owner, 2026-11-02):
+    /// the login is chosen on the browser page, so the view holds no selector
+    /// and the start call carries no argument. Signed out, the managed view
+    /// draws no card and no Sign in of its own, as on macOS (review of
+    /// #2207); the page's account section is the one sign-in.
     /// </summary>
     [Fact]
-    public void TheManagedCardSignInStartsWithNoProvider()
+    public void TheSignInStartsWithNoProviderAndTheManagedViewHasNoneOfItsOwn()
     {
         string view = File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "PrivateInferenceView.xaml.cs.txt"));
-        Assert.Contains("await ViewModel.StartCredentialAsync()));", view);
+        Assert.Contains("ManagedContent.Content = new ManagedSessionsView(host);", view);
         Assert.DoesNotContain("StartCredentialAsync(NearAiCredentialSurface.Provider", view);
         string viewModel = File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "PrivateInferenceViewModel.cs.txt"));

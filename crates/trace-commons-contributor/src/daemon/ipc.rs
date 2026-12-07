@@ -20,6 +20,13 @@
 //! socket's own mode; the daemon refuses to serve from a directory that is
 //! not 0700.
 //!
+//! On Linux a daemon on its default state directory, outside a Flatpak
+//! sandbox, also serves this same dispatcher on the host link
+//! (`daemon::host_link`), for a Flatpak window that cannot see the state
+//! directory. That socket's directory under `XDG_RUNTIME_DIR` is held at
+//! 0700 too, and every connection to it must also come from the daemon's own
+//! uid (`SO_PEERCRED`) before a byte is read.
+//!
 //! Two operations -- arming a project for `auto_upload` and bulk-approving
 //! the whole queue -- used to be refused over the socket and required a
 //! terminal. That restriction is gone: the reasoning behind it does not
@@ -95,6 +102,13 @@
 //! These methods never return an absolute Codex path, credential, or private
 //! signing key, and their content never enters logs, audit records, history,
 //! notifications, or receipts.
+//!
+//! **The Gateway Chat exemption.** `"chat_get_thread"`, `"chat_send_message"`,
+//! and opted-in `"chat_stream_delta"` events carry the contributor's local chat
+//! prompts, bounded UTF-8 attachments, and assistant responses within the local
+//! `0700` socket / in-process FFI boundary. Chat text is never logged, audited,
+//! stored in history, or broadcast to subscribers that did not opt into chat
+//! events via `subscribe`'s `accepts`.
 //!
 //! # Sync vs. async dispatch
 //!
@@ -341,6 +355,22 @@ const QUIESCE_POLL_MS: u64 = 200;
 /// until #777. Four members (`arming_suggestion`, `decline_arming`,
 /// `probe_routed_tools`, `search_original`) appear nowhere in it.
 pub const METHODS: &[&str] = &[
+    "chat_list_models",
+    "chat_list_threads",
+    "chat_get_thread",
+    "chat_create_thread",
+    "chat_update_thread",
+    "chat_send_message",
+    "chat_cancel_stream",
+    "chat_delete_thread",
+    "chat_get_receipt",
+    "feature_flags_snapshot",
+    "feature_flags_refresh",
+    "feature_flags_override_set",
+    "claude_desktop_status",
+    "claude_desktop_configure",
+    "claude_desktop_preset",
+    "claude_desktop_disconnect",
     "managed_snapshot",
     "managed_tool_setup",
     "managed_cli_options_set",
@@ -382,7 +412,6 @@ pub const METHODS: &[&str] = &[
     "acknowledge_grant_voids",
     "acknowledge_legacy_invite_migration",
     "legacy_invite_migrate",
-    "acknowledge_near_ai_notice",
     "approve",
     "automatic_grant",
     "grant_automatic",
@@ -440,6 +469,8 @@ pub const METHODS: &[&str] = &[
     "harness_commit",
     "harness_list",
     "harness_plan",
+    "hermes_install_plugin",
+    "hermes_status",
     "hello",
     "history_detail",
     "history_rollup",
@@ -464,6 +495,9 @@ pub const METHODS: &[&str] = &[
     "inference_activity",
     "insights_glance",
     "insights_week",
+    "insights_skills",
+    "insights_skills_follow",
+    "insights_skills_suggestions",
     "insights_sessions",
     "insights_session_drill",
     "insights_session_label",
@@ -527,6 +561,7 @@ pub const METHODS: &[&str] = &[
     "skill_review",
     "status",
     "subscribe",
+    "terms_accept",
     "unenroll",
     "withdraw",
     "withdraw_bulk",
@@ -557,6 +592,15 @@ pub const METHODS: &[&str] = &[
 /// `skill_install_*` writes and `insights_analyze_session` (with `save` it
 /// writes the person's real Insights store, and can make its digest key).
 pub const DEV_DRY_RUN_LOCAL_METHODS: &[&str] = &[
+    "chat_list_models",
+    "chat_list_threads",
+    "chat_get_thread",
+    "chat_create_thread",
+    "chat_update_thread",
+    "chat_cancel_stream",
+    "chat_delete_thread",
+    "chat_get_receipt",
+    "feature_flags_snapshot",
     "hello",
     "status",
     "subscribe",
@@ -573,7 +617,6 @@ pub const DEV_DRY_RUN_LOCAL_METHODS: &[&str] = &[
     "set_settings",
     "consent_options",
     "set_consent_scopes",
-    "acknowledge_near_ai_notice",
     "acknowledge_grant_voids",
     "acknowledge_legacy_invite_migration",
     "acknowledge_arming_rewordings",
@@ -641,6 +684,7 @@ pub const DEV_DRY_RUN_LOCAL_METHODS: &[&str] = &[
     "discover_routing",
     "harness_list",
     "harness_plan",
+    "hermes_status",
     "skill_review",
     "skill_install_plan",
     "skill_install_status",
@@ -650,6 +694,10 @@ pub const DEV_DRY_RUN_LOCAL_METHODS: &[&str] = &[
     "queue_outcome_counts",
     "token_storage_status",
     "get_public_profile",
+    // Writes only `terms-state.json`. Lifting the terms hold sends nothing:
+    // a dry run still refuses every send, and the post to ingest is a tick
+    // pass a dry run does not run.
+    "terms_accept",
 ];
 
 /// K2 (#1173): the one dry-run check, made by both dispatchers before they
@@ -661,6 +709,7 @@ fn dev_dry_run_refusal(shared: &DaemonShared, req: &Request) -> Option<Response>
     None
 }
 
+pub const EVENT_FEATURE_FLAGS_CHANGED: &str = "feature_flags_changed";
 pub const EVENT_SNAPSHOT: &str = "snapshot";
 pub const EVENT_QUEUE_CHANGED: &str = "queue_changed";
 pub const EVENT_STATUS_CHANGED: &str = "status_changed";
@@ -720,7 +769,15 @@ pub const EVENT_REENGAGE_DUE: &str = "reengage_due";
 
 /// Events a subscriber receives only after naming them in `subscribe`'s
 /// `accepts`. Every other event goes to every subscriber, as it always has.
-pub const OPT_IN_EVENTS: &[&str] = &[EVENT_REENGAGE_DUE];
+pub const OPT_IN_EVENTS: &[&str] = &[
+    EVENT_REENGAGE_DUE,
+    EVENT_FEATURE_FLAGS_CHANGED,
+    super::chat::EVENT_CHAT_STREAM_DELTA,
+    super::chat::EVENT_CHAT_STREAM_DONE,
+    super::chat::EVENT_CHAT_STREAM_ERROR,
+    super::chat::EVENT_CHAT_RECEIPT_UPDATED,
+    super::chat::EVENT_CHAT_THREADS_CHANGED,
+];
 
 /// Whether `event` is withheld from a subscriber that did not accept it.
 pub fn event_is_opt_in(event: &str) -> bool {
@@ -807,6 +864,11 @@ impl RendererDeclaration {
     /// Whether this subscriber declared `event`.
     pub fn accepts(&self, event: &str) -> bool {
         self.events.contains(&event)
+    }
+
+    /// Whether this subscriber declared any event in `events`.
+    pub fn accepts_any(&self, events: &[&str]) -> bool {
+        events.iter().any(|event| self.events.contains(event))
     }
 }
 
@@ -948,6 +1010,8 @@ pub struct GateHeld {
 /// `status_value`, `publish_if_decisions_owed_changed`), or a
 /// temporary in a `match` scrutinee, which lives for the whole `match`.
 pub struct DaemonShared {
+    pub feature_flags: crate::feature_flags::Runtime,
+    pub(crate) claude_desktop: Mutex<super::claude_desktop::Connection>,
     /// NEAR AI's chat-model catalogue, shared by every reader (a leaf lock).
     /// See `managed::catalogue_cache`.
     pub(crate) model_catalogue: crate::managed::catalogue_cache::CatalogueCache,
@@ -990,6 +1054,25 @@ pub struct DaemonShared {
     /// cleared when that call returns: the contributor's own pause is never
     /// rewritten. Checked under the queue lock where an entry is claimed.
     pub uploads_held: AtomicBool,
+    /// Uploads are held because an in-effect Terms of Service version is
+    /// published that this Mac has not accepted (`terms_state`). Its own
+    /// flag, never `paused`: Resume does not clear it, and accepting does not
+    /// resume a pause the contributor set. Always `terms.lock().held()`,
+    /// kept in step by `terms_state::store_and_note`.
+    pub terms_held: AtomicBool,
+    /// The terms acceptance and the last published version, as saved in
+    /// `terms-state.json`. A leaf lock: never held across an await, and
+    /// nothing else is locked while it is held.
+    pub(crate) terms: Mutex<super::terms_state::TermsState>,
+    /// When a failed acceptance post may be tried again, and for which
+    /// tenant and acceptance. In-memory only: a restart tries at once.
+    pub(crate) terms_post_retry: Mutex<Option<super::terms_state::PostRetry>>,
+    /// Tests only: what the daemon's terms fetch returns instead of reaching
+    /// the network. `None` is an unavailable fetch, so no test ever fetches
+    /// the live document.
+    #[cfg(test)]
+    pub(crate) terms_fetch_override:
+        Mutex<Option<Result<crate::terms::FetchedTerms, &'static str>>>,
     /// Raised to stop an upload in flight now: the upload pass races each
     /// entry's upload against a change here, drops it, and returns the entry
     /// to `Approved`. A count in a watch channel, so a raise between the
@@ -1006,6 +1089,14 @@ pub struct DaemonShared {
     /// long poll makes it most likely to arrive.
     pub shutdown_signal: Arc<Notify>,
     pub events: broadcast::Sender<Event>,
+    /// Dedicated high-volume broadcast bus (capacity 1024) for opt-in Gateway
+    /// Chat streaming and thread lifecycle events, kept strictly isolated from
+    /// `events` (capacity 256) so heavy SSE streaming never lags Monitor, Menu
+    /// Bar, or queue notifications.
+    pub chat_events: broadcast::Sender<Event>,
+    /// Daemon-owned Gateway Chat coordinator (`chat.sqlite`, RAM-only
+    /// `EphemeralStore`, lazy embedded IronWire `ChatRoute`, and `ChatLedger`).
+    pub chat: Arc<super::chat::ChatService>,
     /// Live socket subscribers per opt-in event they declared in
     /// `subscribe`'s `accepts`; see [`Self::has_renderer`]. In-process
     /// subscribers (the FFI's `tc_subscribe` without a socket) never count
@@ -1180,6 +1271,7 @@ pub struct DaemonShared {
     /// owner, 2026-10-29). See
     /// `daemon::insights_week`.
     pub(crate) insights_counter: super::insights_week::CounterPass,
+    pub(crate) insights_skills: Arc<super::insights_skills::SkillsService>,
     /// The contribution-mission catalogue behind `list_pending`'s
     /// `mission_fit`. In memory only and `None` until something writes it,
     /// which in production nothing does until Z7/Z8's server catalogue
@@ -1475,7 +1567,8 @@ impl DaemonShared {
     /// them that a pass takes with `expect` panics again before reading
     /// anything, which the supervisor's backoff absorbs.
     pub(crate) fn poisoned_state_lock(&self) -> Option<&'static str> {
-        let locks: [(&'static str, bool); 24] = [
+        let locks: [(&'static str, bool); 25] = [
+            ("claude_desktop", self.claude_desktop.is_poisoned()),
             ("managed", self.managed.is_poisoned()),
             ("queue", self.queue.is_poisoned()),
             ("policy", self.policy.is_poisoned()),
@@ -1526,6 +1619,7 @@ impl DaemonShared {
         if store.remove_retired_files().is_err() {
             tracing::warn!("could not remove a retired daemon file");
         }
+        super::first_trace::observe(&store, std::iter::empty());
         let mut queue = Queue::load(&store)?;
         // `Uploading` is a transient, in-pass claim. A daemon that died
         // mid-upload leaves entries in it, and nothing else would ever move
@@ -1538,6 +1632,12 @@ impl DaemonShared {
         // A trace refused because redacting it panicked was refused for a
         // defect in the build that ran it. A newer build offers it again.
         if queue.reoffer_panicked_refusals(env!("CARGO_PKG_VERSION")) {
+            queue.save(&store)?;
+        }
+        // Older builds ended an approved session `Failed` when the account's
+        // allowance was spent. It goes back to waiting, approved as it was,
+        // and is sent once the allowance allows. Idempotent.
+        if queue.retry_account_limit_failures(Utc::now()) > 0 {
             queue.save(&store)?;
         }
         // One-time upgrade: retire entries that stand for a single subagent
@@ -1623,6 +1723,8 @@ impl DaemonShared {
             derived: false,
         });
         let (events, _) = broadcast::channel(256);
+        let (chat_events, _) = broadcast::channel(1024);
+        let chat = Arc::new(super::chat::ChatService::open(&store));
         let renderers = Arc::new(RendererCounts::default());
         let paused = state.paused;
         let pin_store = store.clone();
@@ -1630,7 +1732,16 @@ impl DaemonShared {
         let model_catalogue =
             crate::managed::catalogue_cache::CatalogueCache::open(Some(store.dir()));
         let insights_counter = super::insights_week::CounterPass::for_store(&store);
+        // An unreadable terms file reads as nothing seen yet: the start-up
+        // fetch re-establishes the published version. Label only.
+        let terms = super::terms_state::TermsState::load(&store).unwrap_or_else(|_| {
+            tracing::warn!(reason = "terms-state-unreadable", "terms state not loaded");
+            super::terms_state::TermsState::default()
+        });
+        let terms_held = terms.held();
         Ok(Self {
+            feature_flags: crate::feature_flags::Runtime::for_store(&store)?,
+            claude_desktop: Mutex::new(super::claude_desktop::Connection::open(&store)),
             managed,
             model_catalogue,
             store,
@@ -1645,10 +1756,17 @@ impl DaemonShared {
             paused: AtomicBool::new(paused),
             quiesced: AtomicBool::new(false),
             uploads_held: AtomicBool::new(false),
+            terms_held: AtomicBool::new(terms_held),
+            terms: Mutex::new(terms),
+            terms_post_retry: Mutex::new(None),
+            #[cfg(test)]
+            terms_fetch_override: Mutex::new(None),
             upload_interrupt: tokio::sync::watch::Sender::new(0),
             shutdown: AtomicBool::new(false),
             shutdown_signal: Arc::new(Notify::new()),
             events,
+            chat_events,
+            chat,
             renderers,
             time_driven_status: Mutex::new(None),
             estimate_in_force: Mutex::new(EstimateInForce::of(EstimateTableSlot::built_in())),
@@ -1698,6 +1816,7 @@ impl DaemonShared {
             harness_plans: super::harness::PlanStore::default(),
             skill_loop: Mutex::new(super::skill_loop::SkillLoopState::default()),
             insights_counter,
+            insights_skills: Arc::new(Default::default()),
             mission_catalogue: Mutex::new(None),
             estimate_table: Mutex::new(EstimateTableSlot::built_in()),
             settlement: Mutex::new(Default::default()),
@@ -1837,9 +1956,15 @@ impl DaemonShared {
         // ownership while Forget or shutdown needs to withdraw a live key.
         // Absorption rechecks disk authority under the credential commit lock.
         self.absorb_near_ai_credential_change().await;
+        // Revoke Desktop before waiting for managed CLI streams to drain: a
+        // withdrawn key must stop accepting Desktop calls promptly.
+        super::claude_desktop::reconcile(self).await;
         // A managed session on the NEAR AI sign-in loses its proxy with the
         // sign-in, whatever Private AI's switch says.
         super::managed::close_routes_without_sign_in(self).await;
+        // Gateway Chat's loopback proxy holds the same key: it stops with
+        // the sign-in too.
+        super::chat::close_route_without_sign_in(self).await;
         let mut held = self.private_inference.lock().await;
         // Read after acquiring lifecycle ownership: a queued reconciliation
         // must not replay a setting superseded while it waited for that lock.
@@ -1952,6 +2077,7 @@ impl DaemonShared {
     /// Begin terminal cleanup on the daemon runtime, retaining only proxy state.
     /// The cleanup task cannot restart hosting or keep contributor queues alive.
     pub(crate) fn request_private_inference_stop(&self) {
+        super::claude_desktop::request_stop(self);
         let mut task = self
             .private_inference_stop_task
             .lock()
@@ -2045,7 +2171,11 @@ impl DaemonShared {
     /// A deadline does not abort the retained cleanup task or report Off.
     pub(crate) async fn stop_private_inference(&self) {
         const STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
-        if !self.finish_private_inference_stop(STOP_BUDGET).await {
+        let (desktop, hosted) = tokio::join!(
+            tokio::time::timeout(STOP_BUDGET, super::claude_desktop::stop(self, false)),
+            self.finish_private_inference_stop(STOP_BUDGET),
+        );
+        if desktop.is_err() || !hosted {
             tracing::warn!(
                 reason = "private-inference-drain-pending",
                 "proxy cleanup is still pending"
@@ -2310,16 +2440,44 @@ impl DaemonShared {
             .is_some()
     }
 
-    /// Whether this contributor is admitted on evidence rather than on an
-    /// invite -- `WitnessSettings::admission_evidence`.
+    /// Whether the eligibility question applies to this contributor now:
+    /// admitted on evidence, and ingest has not said it admits by account.
+    /// See `contribution_eligibility::applies`.
     ///
     /// `None` when the config could not be read, which is a different fact
     /// from "off" and is kept apart from it here so callers do not have to
-    /// guess. `add_admission_setting` reports the same three-way answer on
-    /// the wire.
-    pub(crate) fn admission_evidence(&self) -> Option<bool> {
+    /// guess.
+    pub(crate) fn eligibility_applies(&self) -> Option<bool> {
         let cfg = self.store.load_config().ok()?;
-        Some(super::contribution_eligibility::evidence_flag(cfg.as_ref()))
+        Some(self.eligibility_applies_for(cfg.as_ref()))
+    }
+
+    /// [`Self::eligibility_applies`] for a config the caller already read.
+    pub(crate) fn eligibility_applies_for(
+        &self,
+        cfg: Option<&crate::config::ContributorConfig>,
+    ) -> bool {
+        super::contribution_eligibility::applies(cfg, self.account_admission.current(cfg))
+    }
+
+    /// [`Self::eligibility_applies`] with whether ingest has answered, for
+    /// the surfaces that publish a row's state.
+    pub(crate) fn eligibility_view(&self) -> super::contribution_eligibility::EligibilityView {
+        match self.store.load_config() {
+            Ok(cfg) => self.eligibility_view_for(cfg.as_ref()),
+            Err(_) => None.into(),
+        }
+    }
+
+    /// [`Self::eligibility_view`] for a config the caller already read.
+    pub(crate) fn eligibility_view_for(
+        &self,
+        cfg: Option<&crate::config::ContributorConfig>,
+    ) -> super::contribution_eligibility::EligibilityView {
+        super::contribution_eligibility::EligibilityView {
+            applies: Some(self.eligibility_applies_for(cfg)),
+            awaiting_answer: self.account_admission.awaiting_answer(cfg),
+        }
     }
 
     /// Whether this device sends every session through a redaction witness
@@ -2767,6 +2925,7 @@ impl DaemonShared {
             .as_ref()
             .and_then(|snapshot| super::commons_credentials::scope_for_snapshot(snapshot).ok());
         let cfg = self.store.load_config().ok().flatten();
+        let first_trace_at = super::first_trace::read(&self.store, cfg.as_ref());
         // No credential-store read and no write (`account_attention`'s doc).
         // `holds_near_ai_key` takes the settings lock, before the locks below.
         let account_attention = super::account_attention::account_attention(
@@ -2823,6 +2982,11 @@ impl DaemonShared {
         // The settlement estimate: the settings switch, then its own leaf
         // lock, each released before the policy and queue section.
         let settlement_estimate = super::settlement_estimate::status_value(self, now);
+        // The terms hold: its own leaf lock, released before policy and queue.
+        let (terms_hold, terms_version_owed) = {
+            let terms = self.terms.lock().expect("terms lock");
+            (terms.held(), terms.version_owed())
+        };
         // Policy, then queue: the order every method above follows. Both
         // counts below come from this one queue guard, so `decisions_owed`
         // and `queue_depth` can never describe two different queues. The
@@ -3005,7 +3169,10 @@ impl DaemonShared {
             "schema_version": IPC_SCHEMA,
             "logged_in": logged_in,
             "setup_complete": super::setup_completion::is_complete(&self.store, cfg.as_ref(), logged_in, setup_roots_declared),
+            "setup_scope": cfg.as_ref().map(super::setup_completion::scope),
             "account_scope": account_scope,
+            // Enrollment-owned observation date, independent of history pages.
+            "first_trace_at": first_trace_at,
             // Additive (#1836 F1). `ok`, or `needs_attention` while this
             // app's account is locally broken in a way signing in again does
             // not fix; then `account_state_reason` is
@@ -3030,6 +3197,12 @@ impl DaemonShared {
             // and never chosen; `null` otherwise. Label only. See
             // `config::consent_hold`.
             "consent_hold": consent_hold,
+            // Additive. Uploads are held until the published in-effect Terms
+            // of Service version is accepted (`terms_state`); separate from
+            // `paused`, which is the contributor's own. `terms_version_owed`
+            // names that version, `null` when nothing is owed.
+            "terms_hold": terms_hold,
+            "terms_version_owed": terms_version_owed,
             "paused": paused,
             "queue_depth": queue.pending().len(),
             // Authoritative admission capacity, independent of the single
@@ -3429,7 +3602,7 @@ impl DaemonShared {
     }
 
     fn snapshot_value(&self) -> serde_json::Value {
-        let admission_evidence = self.admission_evidence();
+        let admission_evidence = self.eligibility_view();
         let witness = self.redaction_witness();
         let pending: Vec<serde_json::Value> = {
             let queue = self.queue.lock().expect("queue lock");
@@ -3607,7 +3780,7 @@ pub fn entry_value(
 /// published `second_look` leaves out nothing matched.
 pub fn entry_value_with(
     e: &super::queue::QueueEntry,
-    admission_evidence: Option<bool>,
+    admission_evidence: impl Into<super::contribution_eligibility::EligibilityView>,
     witness: super::second_look::RedactionWitness,
 ) -> serde_json::Value {
     let mut value = serde_json::json!({
@@ -3683,18 +3856,24 @@ pub fn entry_value_with(
     // A config that could not be read answers `None` here and is treated the
     // same way, for the same reason: it is not known that the question
     // applies, and `unknown` would assert that it does.
-    if admission_evidence == Some(true) {
+    let view = admission_evidence.into();
+    if view.applies == Some(true) {
         // A row the daemon never evaluated -- written before these fields
         // existed, or re-offered after its content moved -- is `unknown`
         // rather than absent. Not evaluated is a different fact from not
         // asked, and degrading "could not tell" into "no" invites a
         // contributor to conclude something false about their own work.
-        value["eligibility"] = serde_json::Value::from(
-            e.eligibility
-                .clone()
-                .unwrap_or_else(|| super::contribution_eligibility::STATE_UNKNOWN.to_string()),
+        //
+        // Likewise a recorded "cannot be sent" while ingest has not answered
+        // whether it admits this account without evidence: see
+        // `contribution_eligibility::published`.
+        let (state, reason) = super::contribution_eligibility::published(
+            e.eligibility.as_deref(),
+            e.eligibility_reason.as_deref(),
+            view.awaiting_answer,
         );
-        if let Some(reason) = e.eligibility_reason.as_deref() {
+        value["eligibility"] = serde_json::Value::from(state);
+        if let Some(reason) = reason {
             value["eligibility_reason"] = serde_json::Value::from(reason);
         }
     }
@@ -3769,6 +3948,17 @@ pub fn entry_value_with(
     // shares; `trimmed-to-fit` is known from discovery and can appear before
     // any preview.
     super::second_look::insert_fields(&mut value, e.scrub(), e.subagents_dropped, witness);
+    // A session the witness refused as too large to review: how many
+    // classifier requests it needed and the most one review allows. Absent
+    // on every other entry, and on one refused before the counts were kept.
+    if e.state == super::queue::QueueState::Refused
+        && e.reason_label.as_deref()
+            == Some(trace_commons_protocol::witness_refusal::WITNESS_TRACE_TOO_LARGE_FOR_REVIEW)
+        && let (Some(needed), Some(allowed)) = (e.review_windows_needed, e.review_windows_allowed)
+    {
+        value["windows_needed"] = serde_json::Value::from(needed);
+        value["windows_allowed"] = serde_json::Value::from(allowed);
+    }
     value
 }
 
@@ -3903,6 +4093,20 @@ fn handle_certificate_detail(shared: &DaemonShared, req: &Request) -> Response {
 /// Labels are explicit because several methods share a label that cannot
 /// be derived from their names, including the onboarding and profile groups.
 const ASYNC_ONLY_METHODS: &[(&str, &str)] = &[
+    ("chat_list_models", "chat-requires-async"),
+    ("chat_list_threads", "chat-requires-async"),
+    ("chat_get_thread", "chat-requires-async"),
+    ("chat_create_thread", "chat-requires-async"),
+    ("chat_update_thread", "chat-requires-async"),
+    ("chat_send_message", "chat-requires-async"),
+    ("chat_cancel_stream", "chat-requires-async"),
+    ("chat_delete_thread", "chat-requires-async"),
+    ("chat_get_receipt", "chat-requires-async"),
+    ("claude_desktop_status", "claude-desktop-requires-async"),
+    ("claude_desktop_configure", "claude-desktop-requires-async"),
+    ("claude_desktop_preset", "claude-desktop-requires-async"),
+    ("claude_desktop_disconnect", "claude-desktop-requires-async"),
+    ("insights_skills", "insights-skills-requires-async"),
     // It waits for the revoke at NEAR AI and takes the key out of the
     // running proxy; neither can happen on this dispatcher.
     (
@@ -4069,6 +4273,62 @@ const ASYNC_ONLY_METHODS: &[(&str, &str)] = &[
     ("clear_public_profile", "profile-requires-async"),
 ];
 
+fn handle_feature_flags_override(shared: &DaemonShared, req: &Request) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Params {
+        id: String,
+        value: Option<bool>,
+        environment: crate::feature_flags::Environment,
+        profile_digest: String,
+    }
+    // Option<bool> alone treats an omitted field as null: default must be explicit.
+    if req.params.get("value").is_none() {
+        return Response::err(req.id, ERR_BAD_PARAMS, "feature-override-params-invalid");
+    }
+    let Ok(params) = serde_json::from_value::<Params>(req.params.clone()) else {
+        return Response::err(req.id, ERR_BAD_PARAMS, "feature-override-params-invalid");
+    };
+    let before = shared.feature_flags.snapshot();
+    if params.environment != before.environment || params.profile_digest != before.profile_digest {
+        return Response::err(req.id, ERR_BAD_PARAMS, "feature-profile-mismatch");
+    }
+    if before.local_override_allowed.get(&params.id) != Some(&true) {
+        return Response::err(req.id, ERR_BAD_PARAMS, "feature-local-override-unavailable");
+    }
+    if shared.feature_flags.local_overrides_unreadable() {
+        return Response::err(
+            req.id,
+            ERR_UNAVAILABLE,
+            crate::feature_flags::LOCAL_OVERRIDES_INVALID,
+        );
+    }
+    match shared
+        .feature_flags
+        .set_local_override(&params.id, params.value, Utc::now())
+    {
+        Ok(snapshot) => {
+            if snapshot.generation != before.generation {
+                shared.publish(
+                    EVENT_FEATURE_FLAGS_CHANGED,
+                    serde_json::json!({
+                        "instance_id":snapshot.instance_id,"generation":snapshot.generation
+                    }),
+                );
+            }
+            Response::ok(
+                req.id,
+                serde_json::to_value(snapshot).expect("feature snapshot serialization"),
+            )
+        }
+        Err(_) => Response::err(
+            req.id,
+            ERR_UNAVAILABLE,
+            "feature-local-override-write-failed",
+        ),
+    }
+}
+
 pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
     if let Some(refused) = dev_dry_run_refusal(shared, req) {
         return refused;
@@ -4120,8 +4380,19 @@ pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
                     EVENT_SETTLEMENT_ESTIMATE_CHANGED, EVENT_NEAR_AI_BALANCE_CHANGED,
                 ],
                 "max_line_bytes": MAX_LINE_BYTES,
+                (super::service::HELLO_SERVICE_LEVEL_KEY): super::service::SERVICE_LEVEL,
             }),
         ),
+        "feature_flags_snapshot" => Response::ok(
+            req.id,
+            serde_json::to_value(shared.feature_flags.snapshot())
+                .expect("feature snapshot serialization"),
+        ),
+        "feature_flags_override_set" => handle_feature_flags_override(shared, req),
+        "feature_flags_refresh" => {
+            shared.feature_flags.request_refresh();
+            Response::ok(req.id, serde_json::json!({"requested":true}))
+        }
         "status" => Response::ok(req.id, shared.status_value()),
         "certificate_detail" => handle_certificate_detail(shared, req),
         "route_disclosure" => handle_route_disclosure(shared, req),
@@ -4130,6 +4401,8 @@ pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
         "inference_activity" => super::inference_map::handle_activity(shared, req),
         "insights_glance" => super::insights_glance::handle_glance(shared, req),
         "insights_week" => super::insights_week::handle_week(shared, req),
+        "insights_skills_follow" => super::insights_skills::handle_follow(shared, req),
+        "insights_skills_suggestions" => super::insights_skills::handle_suggestions(shared, req),
         "insights_sessions" => super::insights_sessions::handle_sessions(shared, req),
         "insights_session_drill" => super::insights_sessions::handle_session_drill(shared, req),
         "insights_session_label" => super::insights_sessions::handle_session_label(shared, req),
@@ -4286,7 +4559,7 @@ pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
                     serde_json::json!({
                         "entry": entry_value_with(
                             e,
-                            shared.admission_evidence(),
+                            shared.eligibility_view(),
                             shared.redaction_witness(),
                         ),
                         "preview_requires_async": true,
@@ -4313,7 +4586,11 @@ pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
         "harness_list" => super::harness::handle_list(shared, req),
         "harness_plan" => super::harness::handle_plan(shared, req),
         "harness_commit" => super::harness::handle_commit(shared, req),
+        "hermes_status" => super::harness::hermes::handle_status(shared, req),
+        "hermes_install_plugin" => super::harness::hermes::handle_install_plugin(shared, req),
         "skill_review" => super::skill_loop::handle_review(shared, req),
+        // Writes only `terms-state.json`; the post to ingest is the tick's.
+        "terms_accept" => super::terms_state::handle_accept(shared, req),
         "pause" => handle_pause(shared, req),
         "resume" => {
             shared.paused.store(false, Ordering::Relaxed);
@@ -4362,7 +4639,6 @@ pub fn handle_request(shared: &DaemonShared, req: &Request) -> Response {
         }
         "consent_options" => Response::ok(req.id, enroll::consent_options()),
         "set_consent_scopes" => enroll::handle_set_consent_scopes(shared, req),
-        "acknowledge_near_ai_notice" => enroll::handle_acknowledge_near_ai_notice(shared, req),
         "list_history" => {
             let limit = req
                 .params
@@ -4611,7 +4887,7 @@ fn handle_list_pending(shared: &DaemonShared, req: &Request) -> Response {
     // Read once for the whole list, and outside the queue lock: it reads the
     // config file, and holding the queue across that would put a file read
     // in front of every other queue caller.
-    let admission_evidence = shared.admission_evidence();
+    let admission_evidence = shared.eligibility_view();
     let witness = shared.redaction_witness();
     // How many matched contribution missions each pending entry fits, worked
     // out before any lock below is taken: it reads the history file and
@@ -4863,7 +5139,7 @@ async fn handle_include_past_sessions(shared: &DaemonShared, req: &Request) -> R
 /// K5: every session kept on this Mac, in the `list_pending` entry shape,
 /// so a shell can show them and offer the undo. See `queue::REASON_KEPT`.
 fn handle_list_kept(shared: &DaemonShared, req: &Request) -> Response {
-    let admission_evidence = shared.admission_evidence();
+    let admission_evidence = shared.eligibility_view();
     let witness = shared.redaction_witness();
     let queue = shared.queue.lock().expect("queue lock");
     let entries: Vec<serde_json::Value> = queue
@@ -5083,9 +5359,8 @@ fn handle_list_projects(shared: &DaemonShared, req: &Request) -> Response {
     // `contributable_count` is ABSENT when eligibility does not apply, on
     // the same rule as the entry field: an invited contributor has no
     // "3 of 7" to be told about, and `pending_count` alone is their answer.
-    let group_filters = super::contribution_eligibility::evidence_flag(
-        shared.store.load_config().ok().flatten().as_ref(),
-    );
+    let group_filters =
+        shared.eligibility_applies_for(shared.store.load_config().ok().flatten().as_ref());
     // `include_found` (the first run's Customize): the repos found in the
     // watched tools' sessions on disk as well -- the walk the past-session
     // picker takes -- which the daemon may hold no rule for and have queued
@@ -5506,7 +5781,7 @@ fn handle_grant_automatic(shared: &DaemonShared, req: &Request) -> Response {
 // a void raised between the shell drawing and the contributor pressing the
 // button would be cleared unseen, which is the silent void R6 forbids.
 //
-// Audited, like `acknowledge_near_ai_notice`, because it asserts on the
+// Audited, like `set_consent_scopes`, because it asserts on the
 // caller's word that someone was shown something. The audit goes first: a
 // notice cleared with no record of who cleared it is the worse failure, and
 // an acknowledgement that cannot be recorded leaves the notice showing.
@@ -6046,7 +6321,7 @@ fn handle_set_project_mode(shared: &DaemonShared, req: &Request) -> Response {
     }
 
     // The audit entry goes down FIRST, before anything is armed,
-    // the way `acknowledge_near_ai_notice` does it.
+    // the way `acknowledge_grant_voids` does it.
     //
     // The reverse order looked equivalent and was not. It saved the
     // policy, then appended, then on an append failure restored the
@@ -7218,6 +7493,7 @@ pub(super) fn handle_set_settings(shared: &DaemonShared, req: &Request) -> Respo
             drop(commit);
             if req.params.get("subscription_usage_codex_enabled").is_some()
                 || req.params.get("subscription_usage_claude_on").is_some()
+                || req.params.get("subscription_usage_gemini_on").is_some()
                 || req
                     .params
                     .get("subscription_usage_claude_enabled")
@@ -7344,6 +7620,20 @@ pub async fn handle_request_async(shared: &DaemonShared, req: &Request) -> Respo
         return super::managed::handle_async(shared, req).await;
     }
     match req.method.as_str() {
+        "chat_list_models" => handle_chat_async(shared, req).await,
+        "chat_list_threads" => handle_chat_async(shared, req).await,
+        "chat_get_thread" => handle_chat_async(shared, req).await,
+        "chat_create_thread" => handle_chat_async(shared, req).await,
+        "chat_update_thread" => handle_chat_async(shared, req).await,
+        "chat_send_message" => handle_chat_async(shared, req).await,
+        "chat_cancel_stream" => handle_chat_async(shared, req).await,
+        "chat_delete_thread" => handle_chat_async(shared, req).await,
+        "chat_get_receipt" => handle_chat_async(shared, req).await,
+        "claude_desktop_status" => super::claude_desktop::handle(shared, req).await,
+        "claude_desktop_configure" => super::claude_desktop::handle(shared, req).await,
+        "claude_desktop_preset" => super::claude_desktop::handle(shared, req).await,
+        "claude_desktop_disconnect" => super::claude_desktop::handle(shared, req).await,
+        "insights_skills" => super::insights_skills::handle(shared, req).await,
         "harness_plan" => super::harness::handle_plan_async(shared, req).await,
         "inference_summary" => super::network_data::handle_summary(shared, req).await,
         "model_spend" => super::network_data::handle_model_spend(shared, req).await,
@@ -7388,6 +7678,9 @@ pub async fn handle_request_async(shared: &DaemonShared, req: &Request) -> Respo
         "legacy_invite_migrate" => super::legacy_migration::handle_migrate(shared, req).await,
         "near_ai_credential_start" => super::nearai_credential::handle_start(shared, req).await,
         "near_ai_credential_migrate" => super::nearai_credential::handle_migrate(shared, req).await,
+        // Also on the sync path, which decides the answer; here the site is
+        // checked again first when the version named is not the cached one.
+        "terms_accept" => super::terms_state::handle_accept_async(shared, req).await,
         // Both of these answer identically on the sync path -- they are in
         // `handle_request` too, and that is what defines the response. The
         // override exists so the reconcile that makes the answer true of the
@@ -7492,6 +7785,17 @@ pub async fn handle_request_async(shared: &DaemonShared, req: &Request) -> Respo
         "set_public_profile" => super::profile::handle_set_public_profile(shared, req).await,
         "clear_public_profile" => super::profile::handle_clear_public_profile(shared, req).await,
         _ => handle_request(shared, req),
+    }
+}
+
+async fn handle_chat_async(shared: &DaemonShared, req: &Request) -> Response {
+    match super::chat::handle_async(shared, &req.method, req.params.clone()).await {
+        Ok(value) => Response::ok(req.id, value),
+        Err(error) => Response {
+            id: req.id,
+            result: None,
+            error: Some(error),
+        },
     }
 }
 
@@ -7677,11 +7981,12 @@ async fn handle_approve(shared: &DaemonShared, req: &Request) -> Response {
     // every call site expresses "unknown" the same way, and the
     // uploader treats it as "re-ask" -- fail-closed.
     let inputs = cfg.as_ref().map(|c| {
-        let (near_ai, attested_bodies) = {
-            let s = shared.settings.lock().expect("settings lock");
-            (s.near_ai.clone(), s.ironwire_attested_bodies)
-        };
-        super::preview::input_fingerprint(c, near_ai.as_ref(), attested_bodies)
+        let attested_bodies = shared
+            .settings
+            .lock()
+            .expect("settings lock")
+            .ironwire_attested_bodies;
+        super::preview::input_fingerprint(c, attested_bodies)
     });
     // Whether a GROUP-level selector filters to what can actually be sent.
     //
@@ -7705,7 +8010,7 @@ async fn handle_approve(shared: &DaemonShared, req: &Request) -> Response {
     //
     // A single `entry_id` is deliberately NOT filtered -- see
     // `contribution_eligibility::contributable_in_a_group`.
-    let group_filters = super::contribution_eligibility::evidence_flag(cfg.as_ref());
+    let group_filters = shared.eligibility_applies_for(cfg.as_ref());
     // How many pending entries a group selector left out for being
     // ineligible. Reported so a shell can say what became of the rest rather
     // than infer it from a count that came back smaller than the one it drew
@@ -8534,6 +8839,32 @@ fn witness_review_response(mut response: Response) -> Response {
     response
 }
 
+/// The refusal for a review the witness found too large, with its own
+/// view: the sentence filled in with the witness's two counts, and the
+/// counts beside it. `None` for any other failure. Written by the handler,
+/// like a busy witness's view, because only the typed error has the counts.
+fn witness_review_too_large(id: u64, error: &anyhow::Error) -> Option<Response> {
+    let Some(crate::witness::WitnessTrustError::WitnessTraceTooLargeForReview {
+        windows_needed,
+        windows_allowed,
+    }) = error.downcast_ref::<crate::witness::WitnessTrustError>()
+    else {
+        return None;
+    };
+    let label = trace_commons_protocol::witness_refusal::WITNESS_TRACE_TOO_LARGE_FOR_REVIEW;
+    super::preview::report_failure_label(label);
+    let mut response = Response::err(id, ERR_UNAVAILABLE, label);
+    response.result = Some(serde_json::json!({
+        "view": {
+            "state": "Refused",
+            "message": crate::witness_copy::witness_too_long_line(*windows_needed, *windows_allowed),
+            "windows_needed": windows_needed,
+            "windows_allowed": windows_allowed,
+        }
+    }));
+    Some(response)
+}
+
 /// How long a busy witness asked a person to wait before reviewing again,
 /// or `None` when this failure is not a busy witness.
 ///
@@ -8687,7 +9018,6 @@ async fn handle_witness_preview_request_inner(
     };
     let token_generation = shared.token_review_generation.load(Ordering::Acquire);
     let initial_settings = shared.settings.lock().expect("settings lock").clone();
-    let near_ai = initial_settings.near_ai.clone();
     let bodies = initial_settings.ironwire_attested_bodies;
     let roots = shared.source_roots_with_routing();
     let sources = crate::source::all_sources(&roots);
@@ -8713,7 +9043,6 @@ async fn handle_witness_preview_request_inner(
     let build = super::preview::build_witnessed_preview(
         &shared.store,
         &cfg,
-        near_ai,
         source,
         &session_ref,
         super::preview::WitnessPreviewOptions {
@@ -8738,6 +9067,9 @@ async fn handle_witness_preview_request_inner(
             if let Some(secs) = witness_review_busy_secs(&error) {
                 return witness_review_busy(req.id, secs);
             }
+            if let Some(response) = witness_review_too_large(req.id, &error) {
+                return response;
+            }
             return Response::err(req.id, ERR_UNAVAILABLE, witness_review_refusal(&error));
         }
     };
@@ -8752,11 +9084,8 @@ async fn handle_witness_preview_request_inner(
         _ => return Response::err(req.id, ERR_UNAVAILABLE, "witness-review-stale"),
     };
     let settings = shared.settings.lock().expect("settings lock");
-    let fingerprint = super::preview::input_fingerprint(
-        &current_cfg,
-        settings.near_ai.as_ref(),
-        settings.ironwire_attested_bodies,
-    );
+    let fingerprint =
+        super::preview::input_fingerprint(&current_cfg, settings.ironwire_attested_bodies);
     if *settings != initial_settings
         || fingerprint != review.summary.input_fingerprint
         || source
@@ -8818,7 +9147,7 @@ async fn handle_preview(shared: &DaemonShared, req: &Request) -> Response {
                 // Re-read: the build above recorded its counts on the pinned
                 // entry, and the entry this response describes should say so.
                 let entry = entry_by_id(shared, req, id).unwrap_or(entry);
-                value["entry"] = entry_value_with(&entry, shared.admission_evidence(), witness);
+                value["entry"] = entry_value_with(&entry, shared.eligibility_view(), witness);
                 Response::ok(req.id, value)
             }
             Err(label) => Response::err(req.id, ERR_UNAVAILABLE, label),
@@ -8833,10 +9162,6 @@ async fn handle_preview(shared: &DaemonShared, req: &Request) -> Response {
     // deterministic-only envelope the CLI's unenrolled `--dry-run` builds,
     // and the response says so. See `preview::build_preview`.
     let cfg = shared.store.load_config().ok().flatten();
-    let near_ai = {
-        let s = shared.settings.lock().expect("settings lock");
-        s.near_ai.clone()
-    };
     let source_roots = shared.source_roots_with_routing();
     let sources = crate::source::all_sources(&source_roots);
     let Some((source, session_ref)) = super::find_session(&sources, &entry) else {
@@ -8853,7 +9178,6 @@ async fn handle_preview(shared: &DaemonShared, req: &Request) -> Response {
     match super::preview::build_preview_card(
         &shared.store,
         cfg.as_ref(),
-        near_ai,
         attested_bodies,
         source,
         &session_ref,
@@ -8867,7 +9191,7 @@ async fn handle_preview(shared: &DaemonShared, req: &Request) -> Response {
             // just named, while a cached summary outlives that state.
             let witness = shared.redaction_witness();
             let mut value = preview_card_value(&summary, witness);
-            value["entry"] = entry_value_with(&entry, shared.admission_evidence(), witness);
+            value["entry"] = entry_value_with(&entry, shared.eligibility_view(), witness);
             Response::ok(req.id, value)
         }
         Err(error) => Response::err(
@@ -8962,12 +9286,13 @@ fn preview_card_fields(summary: &super::preview::PreviewCardSummary) -> serde_js
 /// unenrolled preview -- holds either way.
 pub(crate) fn preview_config_fingerprint(shared: &DaemonShared) -> String {
     let cfg = shared.store.load_config().ok().flatten();
-    let (near_ai, attested_bodies) = {
-        let s = shared.settings.lock().expect("settings lock");
-        (s.near_ai.clone(), s.ironwire_attested_bodies)
-    };
+    let attested_bodies = shared
+        .settings
+        .lock()
+        .expect("settings lock")
+        .ironwire_attested_bodies;
     match cfg {
-        Some(c) => super::preview::input_fingerprint(&c, near_ai.as_ref(), attested_bodies),
+        Some(c) => super::preview::input_fingerprint(&c, attested_bodies),
         None => "unenrolled".to_string(),
     }
 }
@@ -9076,10 +9401,11 @@ async fn build_and_pin_preview(
     ),
     (&'static str, &'static str),
 > {
-    let (near_ai, attested_bodies) = {
-        let s = shared.settings.lock().expect("settings lock");
-        (s.near_ai.clone(), s.ironwire_attested_bodies)
-    };
+    let attested_bodies = shared
+        .settings
+        .lock()
+        .expect("settings lock")
+        .ironwire_attested_bodies;
     let source_roots = shared.source_roots_with_routing();
     let sources = crate::source::all_sources(&source_roots);
     let (source, session_ref) =
@@ -9108,7 +9434,6 @@ async fn build_and_pin_preview(
             &artifact,
             cfg.ok_or(unavailable)?,
             &shared.store,
-            near_ai,
             &transcript,
             session_ref.size_bytes,
             attested_bodies,
@@ -9131,7 +9456,6 @@ async fn build_and_pin_preview(
     let (summary, body, envelope) = super::preview::build_preview_with_correction(
         &shared.store,
         cfg,
-        near_ai,
         source,
         &session_ref,
         correction,
@@ -9841,16 +10165,19 @@ fn envelope_is_for_enrollment(
             )
 }
 
-/// Settings as returned over IPC: the privacy-filter credential is reported
-/// as present or absent, never echoed.
+/// Settings as returned over IPC, with every credential left out.
+///
+/// `near_ai_configured` reported whether the retired client-side NEAR AI
+/// second scan had a credential. It stays on the wire as a constant `false`:
+/// the macOS shell decodes it as a required field, and every older shell
+/// gates its scan step on it, so `false` turns that step off everywhere. A credential an older build left in the settings file is
+/// never read and never crosses the socket.
 pub(super) fn redacted_settings(s: &DaemonSettings) -> serde_json::Value {
     let mut v = serde_json::to_value(s).unwrap_or_else(|_| serde_json::json!({}));
     if let Some(obj) = v.as_object_mut() {
-        let configured = s.near_ai.is_some();
-        obj.remove("near_ai");
         obj.insert(
             "near_ai_configured".to_string(),
-            serde_json::Value::Bool(configured),
+            serde_json::Value::Bool(false),
         );
         // The inference credential is a second, different credential in the
         // same document -- see `DaemonSettings::near_ai_inference` -- and gets
@@ -10060,6 +10387,7 @@ where
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     let mut subscription: Option<broadcast::Receiver<Event>> = None;
+    let mut chat_subscription: Option<broadcast::Receiver<Event>> = None;
     // This connection's `accepts`. `None` -- never subscribed, or subscribed
     // without `accepts` -- withholds every opt-in event. Dropped with the
     // connection, which retracts it from `DaemonShared::has_renderer`.
@@ -10089,22 +10417,29 @@ where
                     }
                 };
                 let is_subscribe = req.method == "subscribe";
-                let resp = handle_request_async(&shared, &req).await;
+                let resp = super::chat::SOCKET_FRAMED
+                    .scope(true, handle_request_async(&shared, &req))
+                    .await;
                 write_json(&mut write_half, &resp).await?;
                 if is_subscribe && resp.error.is_none() {
+                    let accepted = match subscribe_accepts(&req.params) {
+                        Ok(Some(accepted)) if !accepted.is_empty() => Some(accepted),
+                        _ => None,
+                    };
+                    let wants_chat = accepted.as_ref().is_some_and(|evs| {
+                        evs.iter()
+                            .any(|ev| super::chat::CHAT_OPT_IN_EVENTS.contains(ev))
+                    });
                     // Snapshot first, so an application never has to race the
                     // event stream against a separate list call.
                     subscription = Some(shared.events.subscribe());
+                    chat_subscription = wants_chat.then(|| shared.chat_events.subscribe());
                     // Declared after the receiver exists, so nothing the
                     // arbiter publishes on the strength of this declaration
                     // can precede the receiver. A repeat subscribe replaces
                     // the previous declaration rather than adding to it.
-                    declaration = match subscribe_accepts(&req.params) {
-                        Ok(Some(accepted)) if !accepted.is_empty() => {
-                            Some(RendererDeclaration::new(&shared.renderers, accepted))
-                        }
-                        _ => None,
-                    };
+                    declaration = accepted
+                        .map(|evs| RendererDeclaration::new(&shared.renderers, evs));
                     let snap = Event {
                         event: EVENT_SNAPSHOT.to_string(),
                         data: shared.snapshot_value(),
@@ -10135,6 +10470,32 @@ where
                         write_json(&mut write_half, &ev).await?;
                     }
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                }
+            }
+            chat_event = async {
+                match chat_subscription.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    // Subscriber did not opt into any chat event: park forever
+                    // without ever subscribing to `chat_events`.
+                    None => std::future::pending().await,
+                }
+            } => {
+                match chat_event {
+                    Ok(ev) => {
+                        if declaration.as_ref().is_some_and(|d| d.accepts(&ev.event)) {
+                            write_json(&mut write_half, &ev).await?;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let ev = Event {
+                            event: EVENT_RESYNC_REQUIRED.to_string(),
+                            data: serde_json::json!({}),
+                        };
+                        write_json(&mut write_half, &ev).await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        chat_subscription = None;
+                    }
                 }
             }
         }
@@ -10633,6 +10994,9 @@ pub(crate) fn signer_attestor_for(
 
 #[cfg(test)]
 mod tests {
+    mod feature_flags_overrides {
+        include!("feature_flags_override_tests.rs");
+    }
     mod missions {
         include!("mission_catalogue_tests.rs");
         include!("activity_missions_tests.rs");
@@ -11180,7 +11544,6 @@ mod tests {
         let (_, _, envelope) = super::super::preview::build_preview_with_correction(
             &s.store,
             Some(&cfg),
-            None,
             source,
             &reference,
             None,
@@ -11201,7 +11564,7 @@ mod tests {
         let artifact = super::super::approved_envelope::WitnessReviewArtifact::new(
             response,
             entry.session_hash,
-            super::super::preview::input_fingerprint(&cfg, None, false),
+            super::super::preview::input_fingerprint(&cfg, false),
             None,
             None,
             None,
@@ -11211,7 +11574,6 @@ mod tests {
             &artifact,
             &cfg,
             &s.store,
-            None,
             &transcript,
             reference.size_bytes,
             false,
@@ -11282,6 +11644,9 @@ mod tests {
             ("witness_body_not_stripped", review.failed_bodies_returned),
             ("witness_quote_replayed", review.failed_unproven),
             ("witness_attestation_unavailable", review.failed_unreachable),
+            // By label alone, with no counts: the number-less sentence. The
+            // handler writes the filled one when it has them.
+            ("witness_trace_too_large_for_review", review.failed_too_long),
         ] {
             let response = witness_review_response(Response::err(1, ERR_UNAVAILABLE, label));
             assert_eq!(
@@ -11369,6 +11734,43 @@ mod tests {
             Some(refusal),
             "the refusal was replaced with a word that names nothing"
         );
+    }
+
+    /// A review the witness refused as too large is a refusal under its own
+    /// label, with the approved sentence filled in with the witness's two
+    /// counts, needed first, and the counts beside it for a shell. Never a
+    /// sentence with its placeholders showing.
+    #[tokio::test]
+    async fn a_too_large_review_carries_its_counts_in_the_sentence() {
+        let (s, id, _dir, _review) = recorded_witness_review().await;
+        let response = witness_review_response(
+            handle_witness_preview_request_inner(
+                &s,
+                &req(
+                    "witness_preview_request",
+                    serde_json::json!({"entry_id":id,"raw_session_confirmed":true}),
+                ),
+                Some(Err(anyhow::Error::new(
+                    crate::witness::WitnessTrustError::WitnessTraceTooLargeForReview {
+                        windows_needed: 1800,
+                        windows_allowed: 720,
+                    },
+                ))),
+            )
+            .await,
+        );
+        assert_eq!(
+            response.error.as_ref().map(|e| e.message.as_str()),
+            Some("witness_trace_too_large_for_review")
+        );
+        let view = &response.result.as_ref().expect("a view")["view"];
+        assert_eq!(view["state"], "Refused", "{view}");
+        assert_eq!(
+            view["message"], "Too long to scan (needs 1800, limit 720).",
+            "{view}"
+        );
+        assert_eq!(view["windows_needed"], 1800);
+        assert_eq!(view["windows_allowed"], 720);
     }
 
     /// A review a person asked for, met by a busy witness, is a busy witness:
@@ -12936,7 +13338,6 @@ mod tests {
                 user_subject: "alice".to_string(),
                 device_key_id: "sha256:aa".to_string(),
                 consent_scopes: vec!["debugging_evaluation".to_string()],
-                pii_filter: None,
                 allowed_hosts: None,
                 display_handle: None,
                 public_bio: None,
@@ -13683,6 +14084,103 @@ mod tests {
         assert_eq!(result["skipped"].as_array().unwrap().len(), 2, "{result}");
     }
 
+    /// Record what ingest said about account admission for the saved config.
+    fn ingest_says(s: &DaemonShared, authority: &str, ready: bool) {
+        let cfg = s.store.load_config().unwrap().expect("a saved config");
+        s.account_admission.record_for_test(&cfg, authority, ready);
+    }
+
+    /// **Ingest admitting by account ends the eligibility question.** An
+    /// account upload needs no Private AI call, so a session without one is
+    /// not "cannot be sent": the row carries no verdict, the project row no
+    /// "of", and a group approve selects every pending row. Rows recorded
+    /// `ineligible_permanent` before the answer arrived are covered too,
+    /// because the wire reads the rule when it renders.
+    ///
+    /// A spent allowance counts as admission by account: the sends wait for
+    /// the period to reset, they are not refused for want of a call.
+    #[tokio::test]
+    async fn account_admission_lifts_the_eligibility_question() {
+        for (authority, ready) in [("bounded", true), ("bounded", false), ("invited", true)] {
+            let s = shared();
+            admit_on_evidence(&s);
+            let key = "/tmp/mixedproj";
+            seed_mixed_project(&s, key);
+            ingest_says(&s, authority, ready);
+
+            let listed = handle_request_async(&s, &req("list_pending", serde_json::json!({})))
+                .await
+                .result
+                .unwrap();
+            for row in listed["pending"].as_array().expect("entries") {
+                let row = row.as_object().unwrap();
+                assert!(
+                    !row.contains_key("eligibility") && !row.contains_key("eligibility_reason"),
+                    "{authority}/{ready}: {row:?}"
+                );
+            }
+
+            let project = projects_of(&s)
+                .into_iter()
+                .find(|p| p["project_id"] == serde_json::json!(project_id_for(key)))
+                .expect("the project is listed");
+            assert!(
+                !project
+                    .as_object()
+                    .unwrap()
+                    .contains_key("contributable_count"),
+                "{authority}/{ready}: {project}"
+            );
+
+            let r =
+                handle_request_async(&s, &req("approve", serde_json::json!({"all": true}))).await;
+            let result = r.result.expect("approve answers");
+            assert!(
+                !result
+                    .as_object()
+                    .unwrap()
+                    .contains_key("excluded_ineligible"),
+                "{authority}/{ready}: {result}"
+            );
+            assert_eq!(
+                result["skipped"].as_array().unwrap().len(),
+                5,
+                "{authority}/{ready}: every pending row is selected: {result}"
+            );
+        }
+    }
+
+    /// And `legacy_evidence`, or no answer at all, keeps today's rule: the
+    /// server still needs per-session evidence there.
+    #[tokio::test]
+    async fn legacy_evidence_keeps_the_eligibility_question() {
+        for answer in [Some(("legacy_evidence", false)), None] {
+            let s = shared();
+            admit_on_evidence(&s);
+            seed_mixed_project(&s, "/tmp/mixedproj");
+            if let Some((authority, ready)) = answer {
+                ingest_says(&s, authority, ready);
+            }
+
+            let listed = handle_request_async(&s, &req("list_pending", serde_json::json!({})))
+                .await
+                .result
+                .unwrap();
+            assert!(
+                listed["pending"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.get("eligibility").is_some()),
+                "{answer:?}: {listed}"
+            );
+            let r =
+                handle_request_async(&s, &req("approve", serde_json::json!({"all": true}))).await;
+            let result = r.result.expect("approve answers");
+            assert_eq!(result["excluded_ineligible"], 3, "{answer:?}: {result}");
+        }
+    }
+
     /// **One reply, one deadline, covering everything it approved.**
     ///
     /// Two shells found the same trap independently: an undo bar has to
@@ -14181,7 +14679,7 @@ mod tests {
                 assert_eq!(entry.approved_scopes.as_ref(), Some(&cfg.consent_scopes));
                 assert_eq!(
                     entry.approved_inputs.as_deref(),
-                    Some(super::super::preview::input_fingerprint(&cfg, None, false).as_str())
+                    Some(super::super::preview::input_fingerprint(&cfg, false).as_str())
                 );
                 assert!(
                     entry.previewed_envelope_digest.is_none(),
@@ -15998,6 +16496,24 @@ mod tests {
         assert_eq!(result["methods"].as_array().unwrap().len(), METHODS.len());
     }
 
+    /// The background service's level, which every shell compares with its
+    /// minimum (`daemon::service`): this daemon meets its own shells.
+    #[test]
+    fn hello_reports_the_service_level() {
+        let s = shared();
+        let result = handle_request(&s, &req("hello", serde_json::json!({})))
+            .result
+            .unwrap();
+        assert_eq!(
+            result[super::super::service::HELLO_SERVICE_LEVEL_KEY],
+            super::super::service::SERVICE_LEVEL
+        );
+        assert_eq!(
+            super::super::service::answer_from_hello(Some(&result)),
+            super::super::service::DaemonAnswer::Meets
+        );
+    }
+
     #[test]
     fn status_exposes_every_field_a_tray_needs() {
         let s = shared();
@@ -16108,17 +16624,31 @@ mod tests {
     }
 
     #[test]
-    fn settings_never_echo_the_privacy_filter_credential() {
-        let s = shared();
-        s.settings.lock().unwrap().near_ai = Some(crate::envelope::NearAiSettings {
-            api_key: "super-secret-key".into(),
-            base_url: None,
-            model: None,
+    fn a_retired_scan_credential_never_crosses_and_reads_as_not_configured() {
+        // A settings file an older build wrote, still holding the retired
+        // second scan's credential.
+        let (_d, store) = temp_store();
+        let mut legacy =
+            serde_json::to_value(crate::daemon::settings::DaemonSettings::default()).unwrap();
+        legacy["near_ai"] = serde_json::json!({
+            "api_key": "super-secret-key",
+            "base_url": null,
+            "model": null,
         });
+        store
+            .write_daemon_file(
+                crate::config::DAEMON_SETTINGS_FILE,
+                &serde_json::to_vec(&legacy).unwrap(),
+            )
+            .unwrap();
+        let s = DaemonShared::load(store).unwrap();
         let r = handle_request(&s, &req("get_settings", serde_json::json!({})));
-        let body = serde_json::to_string(&r.result.unwrap()).unwrap();
+        let result = r.result.unwrap();
+        let body = serde_json::to_string(&result).unwrap();
         assert!(!body.contains("super-secret-key"), "{body}");
-        assert!(body.contains("near_ai_configured"));
+        assert!(result.get("near_ai").is_none(), "{body}");
+        // Still on the wire, for the shells that decode it, and always off.
+        assert_eq!(result["near_ai_configured"], false);
     }
 
     /// The ceremony is reachable over the socket, and forgetting says what it
@@ -16310,7 +16840,16 @@ mod tests {
         let r = handle_request_async(&s, &req("managed_snapshot", serde_json::json!({}))).await;
         let body = r.result.expect("snapshot");
         assert_eq!(body["capabilities"]["near_ai_signin"], true);
-        assert_eq!(body["sign_in_accounts"].as_array().unwrap().len(), 3);
+        // The three coding tools, plus Red Team on Apple silicon macOS and Windows.
+        let tools = if cfg!(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            windows
+        )) {
+            4
+        } else {
+            3
+        };
+        assert_eq!(body["sign_in_accounts"].as_array().unwrap().len(), tools);
         let text = serde_json::to_string(&body).unwrap();
         assert!(!text.contains("sk-super-secret-key"), "{text}");
         let r = handle_request_async(&s, &req("managed_launch_prepare", launch())).await;
@@ -16993,6 +17532,7 @@ mod tests {
                 "tier_order":["near_ai","external","incognito"],
                 "background_sets":[],
                 "background":{},
+                "background_models":[],
             })
         );
         // Claude's answer also says, for each model as the main model, its
@@ -17435,6 +17975,36 @@ mod tests {
     /// relaxation, and it is stated as an equality rather than a substring
     /// check so that a second path appearing on this shape fails here --
     /// `display_path`'s doc comment carries the reasoning.
+    /// A listing shows the two counts on a session the witness refused as
+    /// too large to review, and on no other entry.
+    #[test]
+    fn a_too_large_refusal_lists_its_counts() {
+        let label = trace_commons_protocol::witness_refusal::WITNESS_TRACE_TOO_LARGE_FOR_REVIEW;
+        let refused = super::super::queue::QueueEntry {
+            state: super::super::queue::QueueState::Refused,
+            reason_label: Some(label.to_string()),
+            review_windows_needed: Some(1800),
+            review_windows_allowed: Some(208),
+            ..Default::default()
+        };
+        let v = entry_value(&refused, None);
+        assert_eq!(v["reason_label"], label);
+        assert_eq!(v["windows_needed"], 1800);
+        assert_eq!(v["windows_allowed"], 208);
+
+        let elsewhere = super::super::queue::QueueEntry {
+            reason_label: Some("redaction-failed".to_string()),
+            ..refused.clone()
+        };
+        let v = entry_value(&elsewhere, None);
+        assert!(v.get("windows_needed").is_none(), "{v}");
+        let pending = super::super::queue::QueueEntry {
+            state: super::super::queue::QueueState::Pending,
+            ..refused
+        };
+        assert!(entry_value(&pending, None).get("windows_allowed").is_none());
+    }
+
     #[test]
     fn a_queue_entry_on_the_wire_carries_no_session_file_path() {
         use crate::daemon::queue::{QueueEntry, entry_id_for};
@@ -17683,6 +18253,68 @@ mod tests {
         let v = entry_value(&e, Some(true));
         assert_eq!(v["eligibility"], ce::STATE_INELIGIBLE_PERMANENT);
         assert_eq!(v["eligibility_reason"], ce::REASON_NO_CALL);
+    }
+
+    /// An expired session must not tell someone their work can never be sent.
+    #[test]
+    fn an_unanswered_row_is_not_published_as_permanently_ineligible() {
+        use super::super::contribution_eligibility as ce;
+        let mut e = card_entry();
+        e.eligibility = Some(ce::STATE_INELIGIBLE_PERMANENT.to_string());
+        e.eligibility_reason = Some(ce::REASON_NO_CALL.to_string());
+
+        let v = entry_value_with(
+            &e,
+            ce::EligibilityView {
+                applies: Some(true),
+                awaiting_answer: true,
+            },
+            super::super::second_look::RedactionWitness::Absent,
+        );
+        assert_eq!(v["eligibility"], ce::STATE_STATUS_UNAVAILABLE);
+        assert!(!v.as_object().unwrap().contains_key("eligibility_reason"));
+    }
+
+    /// With no answer, a group still leaves those rows out: nothing is sent
+    /// that a refusal would strand. An explicit `legacy_evidence` shows the
+    /// recorded verdict again.
+    #[tokio::test]
+    async fn no_answer_withholds_rows_without_calling_them_unsendable() {
+        use super::super::contribution_eligibility as ce;
+        let s = shared();
+        admit_on_evidence(&s);
+        seed_mixed_project(&s, "/tmp/mixedproj");
+        let states = |listed: &serde_json::Value| -> Vec<String> {
+            listed["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["eligibility"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let listed = handle_request_async(&s, &req("list_pending", serde_json::json!({})))
+            .await
+            .result
+            .unwrap();
+        let unanswered = states(&listed);
+        assert!(unanswered.iter().any(|x| x == ce::STATE_STATUS_UNAVAILABLE));
+        assert!(
+            !unanswered
+                .iter()
+                .any(|x| x == ce::STATE_INELIGIBLE_PERMANENT)
+        );
+
+        ingest_says(&s, "legacy_evidence", false);
+        let listed = handle_request_async(&s, &req("list_pending", serde_json::json!({})))
+            .await
+            .result
+            .unwrap();
+        assert!(
+            states(&listed)
+                .iter()
+                .any(|x| x == ce::STATE_INELIGIBLE_PERMANENT)
+        );
     }
 
     /// An eligible row carries no reason: there is nothing to explain, and a
@@ -19572,22 +20204,23 @@ mod tests {
         seed_entry_in_state(s, QueueState::Approved)
     }
 
+    /// The retired NEAR AI notice's acknowledge method is gone: an older
+    /// shell calling it gets the ordinary unknown-method answer, and nothing
+    /// is recorded.
     #[test]
-    fn acknowledging_the_near_ai_notice_clears_the_blocking_health_label() {
-        // Without this an app-only contributor (never touching the CLI,
-        // which shows the same notice on stdout) is stuck forever.
+    fn the_retired_notice_acknowledgement_is_an_unknown_method() {
         let s = shared();
-        s.health.lock().unwrap().fail(
-            crate::daemon::health::LABEL_NEAR_AI_NOTICE_PENDING,
-            Utc::now(),
-        );
         let r = handle_request(
             &s,
             &req("acknowledge_near_ai_notice", serde_json::json!({})),
         );
-        assert!(r.error.is_none(), "{:?}", r.error);
-        assert!(s.store.near_ai_notice_shown());
-        assert!(s.health.lock().unwrap().ok());
+        let err = r.error.expect("an unknown method");
+        assert_eq!(err.code, ERR_UNKNOWN_METHOD);
+        let r = handle_request(&s, &req("list_audit", serde_json::json!({})));
+        assert!(
+            r.result.unwrap()["entries"].as_array().unwrap().is_empty(),
+            "a retired method writes no audit row"
+        );
     }
 
     #[test]
@@ -19790,7 +20423,6 @@ mod tests {
                 user_subject: "alice".to_string(),
                 device_key_id: "sha256:aa".to_string(),
                 consent_scopes: vec!["debugging_evaluation".to_string()],
-                pii_filter: None,
                 allowed_hosts: None,
                 display_handle: None,
                 public_bio: None,
@@ -19805,10 +20437,6 @@ mod tests {
                 serde_json::json!({"scopes": ["model_training"]}),
             ),
         );
-        handle_request(
-            &s,
-            &req("acknowledge_near_ai_notice", serde_json::json!({})),
-        );
 
         let r = handle_request(&s, &req("list_audit", serde_json::json!({})));
         let entries = r.result.unwrap()["entries"].as_array().unwrap().clone();
@@ -19818,10 +20446,6 @@ mod tests {
             .collect();
         assert!(
             actions.contains(&"consent-scopes-changed".to_string()),
-            "{actions:?}"
-        );
-        assert!(
-            actions.contains(&"near-ai-notice-acknowledged".to_string()),
             "{actions:?}"
         );
     }
@@ -20101,7 +20725,7 @@ mod tests {
     #[test]
     fn every_async_only_method_is_advertised_and_refused_synchronously() {
         let s = shared();
-        assert_eq!(ASYNC_ONLY_METHODS.len(), 78);
+        assert_eq!(ASYNC_ONLY_METHODS.len(), 92);
         let mut seen = std::collections::BTreeSet::new();
         for &(method, label) in ASYNC_ONLY_METHODS {
             assert!(
@@ -20584,8 +21208,8 @@ mod tests {
             src,
             "pub async fn handle_request_async(shared",
         ));
-        assert_eq!(sync.len(), 111, "synchronous dispatcher arms: {sync:?}");
-        assert_eq!(asy.len(), 84, "asynchronous dispatcher arms: {asy:?}");
+        assert_eq!(sync.len(), 118, "synchronous dispatcher arms: {sync:?}");
+        assert_eq!(asy.len(), 99, "asynchronous dispatcher arms: {asy:?}");
 
         let dispatched: std::collections::BTreeSet<String> = sync.union(&asy).cloned().collect();
         let advertised: std::collections::BTreeSet<String> =
@@ -22209,11 +22833,79 @@ mod tests {
         }
 
         #[test]
-        fn opt_in_events_are_exactly_reengage_due() {
-            assert_eq!(OPT_IN_EVENTS, &[EVENT_REENGAGE_DUE]);
+        fn opt_in_events_include_declared_feature_changes() {
+            assert_eq!(
+                OPT_IN_EVENTS,
+                &[
+                    EVENT_REENGAGE_DUE,
+                    EVENT_FEATURE_FLAGS_CHANGED,
+                    crate::daemon::chat::EVENT_CHAT_STREAM_DELTA,
+                    crate::daemon::chat::EVENT_CHAT_STREAM_DONE,
+                    crate::daemon::chat::EVENT_CHAT_STREAM_ERROR,
+                    crate::daemon::chat::EVENT_CHAT_RECEIPT_UPDATED,
+                    crate::daemon::chat::EVENT_CHAT_THREADS_CHANGED,
+                ]
+            );
+            assert!(event_is_opt_in(EVENT_FEATURE_FLAGS_CHANGED));
             assert!(event_is_opt_in(EVENT_REENGAGE_DUE));
+            for ev in crate::daemon::chat::CHAT_OPT_IN_EVENTS {
+                assert!(event_is_opt_in(ev), "{ev}");
+            }
             assert!(!event_is_opt_in(EVENT_QUEUE_CHANGED));
             assert!(!event_is_opt_in(EVENT_DIGEST_DUE));
+        }
+
+        #[tokio::test]
+        async fn chat_events_are_isolated_from_non_chat_subscribers() {
+            let shared = Arc::new(shared());
+            let mut plain = connect(&shared);
+            let plain_resp = subscribe(&mut plain, None).await;
+            assert_eq!(plain_resp["result"]["subscribed"], true);
+
+            let mut chat_client = connect(&shared);
+            let chat_resp = subscribe(
+                &mut chat_client,
+                Some(serde_json::json!({
+                    "accepts": crate::daemon::chat::CHAT_OPT_IN_EVENTS
+                })),
+            )
+            .await;
+            assert_eq!(chat_resp["result"]["subscribed"], true);
+
+            // Flood chat_events well past control-plane capacity (256); plain
+            // subscriber must never see a chat frame or resync_required.
+            for seq in 1..=300u64 {
+                let _ = shared.chat_events.send(Event {
+                    event: crate::daemon::chat::EVENT_CHAT_STREAM_DELTA.to_string(),
+                    data: serde_json::json!({ "seq": seq, "delta": "x" }),
+                });
+            }
+            shared.publish(EVENT_QUEUE_CHANGED, serde_json::json!({}));
+
+            // Plain subscriber gets queue_changed cleanly with zero lag.
+            let plain_ev = frame(&mut plain.0).await;
+            assert_eq!(plain_ev["event"], EVENT_QUEUE_CHANGED);
+
+            // Chat subscriber receives both queue_changed and chat_stream_delta
+            // frames without resync_required; relative order across the two
+            // broadcast receivers depends on tokio::select! scheduling.
+            let mut saw_chat_delta = false;
+            let mut saw_queue_changed = false;
+            for _ in 0..301 {
+                let chat_ev = frame(&mut chat_client.0).await;
+                let ev_name = chat_ev["event"].as_str().unwrap_or_default();
+                assert_ne!(ev_name, EVENT_RESYNC_REQUIRED);
+                if ev_name == crate::daemon::chat::EVENT_CHAT_STREAM_DELTA {
+                    saw_chat_delta = true;
+                } else if ev_name == EVENT_QUEUE_CHANGED {
+                    saw_queue_changed = true;
+                }
+                if saw_chat_delta && saw_queue_changed {
+                    break;
+                }
+            }
+            assert!(saw_chat_delta);
+            assert!(saw_queue_changed);
         }
     }
 
@@ -22493,10 +23185,11 @@ mod tests {
 
             let unhealthy = live();
             seed_backlog(&unhealthy, NUDGE_BACKLOG_THRESHOLD);
-            unhealthy.health.lock().unwrap().fail(
-                crate::daemon::health::LABEL_NEAR_AI_NOTICE_PENDING,
-                Utc::now(),
-            );
+            unhealthy
+                .health
+                .lock()
+                .unwrap()
+                .fail(crate::daemon::health::LABEL_CANARY_FAILED, Utc::now());
             assert_eq!(
                 nudge_of(&unhealthy),
                 serde_json::json!({
@@ -22745,6 +23438,23 @@ mod tests {
                     "{method}: a refusal publishes nothing"
                 );
             }
+        }
+
+        /// `capabilities.daemon_on_host`: whether the answering daemon is
+        /// the host part, outside any Flatpak sandbox. A sandboxed window
+        /// attached over the host link reads it; absent (an older daemon)
+        /// reads as false. These tests never run in a sandbox.
+        #[test]
+        fn the_managed_snapshot_says_the_daemon_runs_on_the_host() {
+            let s = live();
+            let snapshot = handle_request(&s, &req("managed_snapshot", serde_json::json!({})))
+                .result
+                .expect("snapshot");
+            assert_eq!(
+                snapshot["capabilities"]["daemon_on_host"],
+                !crate::daemon::host_link::runs_sandboxed()
+            );
+            assert_eq!(snapshot["capabilities"]["daemon_on_host"], true);
         }
 
         /// The managed-session terminal: one of three ids, persisted
@@ -24450,18 +25160,20 @@ mod tests {
 
             let unhealthy = live();
             land_verdicts(&unhealthy, 1, 0, at);
-            unhealthy.health.lock().unwrap().fail(
-                crate::daemon::health::LABEL_NEAR_AI_NOTICE_PENDING,
-                Utc::now(),
-            );
+            unhealthy
+                .health
+                .lock()
+                .unwrap()
+                .fail(crate::daemon::health::LABEL_CANARY_FAILED, Utc::now());
             assert_eq!(mark_of(&unhealthy).0, "unknown");
 
             let idle_unhealthy = live();
             seed_idle(&idle_unhealthy, ASK, crate::source::SOURCE_CLAUDE_CODE, 4);
-            idle_unhealthy.health.lock().unwrap().fail(
-                crate::daemon::health::LABEL_NEAR_AI_NOTICE_PENDING,
-                Utc::now(),
-            );
+            idle_unhealthy
+                .health
+                .lock()
+                .unwrap()
+                .fail(crate::daemon::health::LABEL_CANARY_FAILED, Utc::now());
             assert_eq!(mark_of(&idle_unhealthy).0, "unknown");
         }
 

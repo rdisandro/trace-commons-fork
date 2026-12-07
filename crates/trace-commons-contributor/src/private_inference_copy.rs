@@ -312,17 +312,6 @@ pub const STATE_START_FAILED: &str = "Couldn't start. Turn it off and on to retr
 /// Approved by the owner 2026-11-04 (Settings copy pass 2, P198).
 pub const STATE_CRASHED: &str = "May have stopped. Turn it off and on.";
 
-/// Said at the moment of quitting, on the two platforms where the app is the
-/// daemon.
-///
-/// Task 3's plan carries this as a requirement: the existing quit
-/// confirmation explains that quitting stops the watcher, and with the
-/// listener inside the same process it now stops that too. A shell appends
-/// this to its own confirmation only when the switch is on -- a contributor
-/// who never turned it on should not be warned about losing it.
-pub const QUIT_ALSO_STOPS: &str = "Quitting also ends any model calls still handled by this app. Tools pointed \
-     here cannot get answers until this app is open and answering.";
-
 /// The reported local port, without claiming readiness, assembled rather than exported as a
 /// template with a hole in it.
 ///
@@ -599,7 +588,6 @@ pub struct PrivateInferenceCopy {
     pub state_port_in_use: &'static str,
     pub state_start_failed: &'static str,
     pub state_crashed: &'static str,
-    pub quit_also_stops: &'static str,
     pub write_unconfirmed: &'static str,
     pub settings_moved: &'static str,
     pub tray_turn_off: &'static str,
@@ -1834,6 +1822,7 @@ pub fn eligibility_state_line(label: &str) -> &'static str {
         ELIGIBILITY_STATE_ELIGIBLE => ELIGIBILITY_ELIGIBLE,
         ELIGIBILITY_STATE_INELIGIBLE_PERMANENT => ELIGIBILITY_INELIGIBLE_PERMANENT,
         ELIGIBILITY_STATE_INELIGIBLE_CONFIGURATION => ELIGIBILITY_INELIGIBLE_CONFIGURATION,
+        ELIGIBILITY_STATE_STATUS_UNAVAILABLE => STATE_UNKNOWN,
         _ => ELIGIBILITY_UNKNOWN,
     }
 }
@@ -2604,7 +2593,6 @@ pub fn private_inference_copy() -> PrivateInferenceCopy {
         state_port_in_use: STATE_PORT_IN_USE,
         state_start_failed: STATE_START_FAILED,
         state_crashed: STATE_CRASHED,
-        quit_also_stops: QUIT_ALSO_STOPS,
         write_unconfirmed: WRITE_UNCONFIRMED,
         settings_moved: SETTINGS_MOVED,
         tray_turn_off: TRAY_TURN_OFF,
@@ -3340,6 +3328,7 @@ pub use crate::daemon::contribution_eligibility::{
     STATE_ELIGIBLE as ELIGIBILITY_STATE_ELIGIBLE,
     STATE_INELIGIBLE_CONFIGURATION as ELIGIBILITY_STATE_INELIGIBLE_CONFIGURATION,
     STATE_INELIGIBLE_PERMANENT as ELIGIBILITY_STATE_INELIGIBLE_PERMANENT,
+    STATE_STATUS_UNAVAILABLE as ELIGIBILITY_STATE_STATUS_UNAVAILABLE,
     // Aliased, all four, because this module already has a `STATE_UNKNOWN`:
     // the listener's. Two constants named for two different unknowns, one
     // import away from each other, is a collision waiting to be resolved the
@@ -3390,6 +3379,24 @@ pub use crate::daemon::private_inference::{
 
 #[cfg(test)]
 mod tests {
+
+    /// The state ingest has not answered for: the approved wording, no send
+    /// control, and no tone that reads as settled.
+    #[test]
+    fn status_unavailable_says_so_and_offers_no_send() {
+        assert_eq!(
+            eligibility_state_line(ELIGIBILITY_STATE_STATUS_UNAVAILABLE),
+            "Status unavailable."
+        );
+        assert_eq!(
+            eligibility_control(ELIGIBILITY_STATE_STATUS_UNAVAILABLE),
+            ContributionControl::None
+        );
+        assert_eq!(
+            eligibility_state_tone(ELIGIBILITY_STATE_STATUS_UNAVAILABLE),
+            PrivateInferenceTone::Neutral
+        );
+    }
 
     #[test]
     fn the_24_hour_change_is_signed_and_never_rounds_up() {
@@ -5216,10 +5223,12 @@ mod tests {
             serde_json::to_value(private_inference_copy()).expect("the payload serialises");
         let fields = payload.as_object().expect("a JSON object");
         // 187 plus `sign_in_tooltip` and `harnesses_precedence_tooltip`
-        // (Settings copy pass 2, P3 and P177, 2026-11-04).
+        // (Settings copy pass 2, P3 and P177, 2026-11-04), less
+        // `quit_also_stops` (the quit prompt is one core sentence since
+        // 2026-11-12, `quit_copy`).
         assert_eq!(
             fields.len(),
-            189,
+            188,
             "the payload's field count changed -- update the shells' decoders \
              and the tests that pin the set"
         );

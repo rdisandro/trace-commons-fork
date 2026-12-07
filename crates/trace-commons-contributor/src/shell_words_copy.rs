@@ -425,7 +425,6 @@ pub struct SettingsWords {
     pub not_connected: &'static str,
     /// Approved by the owner 2026-11-04 (Settings copy pass 2, P26).
     pub queued_nothing_sent: &'static str,
-    pub extra_scan_configured: &'static str,
     pub session_finished_after: &'static str,
     /// Cut: empty. The notification schedule's own help
     /// (`nudge_copy::SETTING_DIGEST_HELP_INTERVAL`) says it.
@@ -447,6 +446,16 @@ pub struct SettingsWords {
     pub copy: &'static str,
     pub checks_daily: &'static str,
     pub checks_automatically: &'static str,
+    /// Windows only: the Updates tag on a self-updating (packaged) copy,
+    /// where App Installer checks every 8 hours, in place of
+    /// [`Self::checks_daily`]. The Mac does not draw it. Approved by the
+    /// owner 2026-11-19.
+    pub checks_every_eight_hours: &'static str,
+    /// Windows only: the Updates caption on a self-updating copy, in place
+    /// of [`Self::checks_automatically`]; the background task installs
+    /// without asking. The Mac does not draw it. Approved by the owner
+    /// 2026-11-19.
+    pub installs_when_closed: &'static str,
     pub managed_by_homebrew: &'static str,
     pub homebrew_replaces: &'static str,
     pub updates_unavailable: &'static str,
@@ -492,7 +501,6 @@ pub fn settings_words() -> SettingsWords {
         connected: "Connected",
         not_connected: "Not connected",
         queued_nothing_sent: "Nothing is sent until you set up this app.",
-        extra_scan_configured: "Extra privacy scan configured",
         session_finished_after: "A trace counts as finished after {seconds} seconds of quiet.",
         at_most_one_notification: "",
         at_most_one_notification_one: "",
@@ -512,6 +520,10 @@ pub fn settings_words() -> SettingsWords {
         checks_daily: "Checks daily",
         // Approved by the owner 2026-11-04 (Settings copy pass 2, P259).
         checks_automatically: "Asks before installing an update.",
+        // Windows only. Approved by the owner 2026-11-19.
+        checks_every_eight_hours: "Checks every 8 hours",
+        // Windows only. Approved by the owner 2026-11-19.
+        installs_when_closed: "Installs updates when the app is closed or next opens.",
         managed_by_homebrew: "Updates managed by Homebrew",
         // Approved by the owner 2026-11-04 (Settings copy pass 2, P258).
         homebrew_replaces: "To update, run this in a terminal:",
@@ -792,6 +804,24 @@ mod tests {
         );
         assert_eq!(copy.paused_notice.resume, "Resume");
         assert_eq!(copy.paused_notice.not_now, "Not now");
+    }
+
+    /// The Windows Updates card's two lines, approved by the owner
+    /// 2026-11-19, beside the Mac's, which keep their words.
+    #[test]
+    fn the_windows_update_words_are_the_owners_and_the_macs_are_unchanged() {
+        let settings = serde_json::to_value(settings_words()).expect("settings words serialize");
+        assert_eq!(settings["checks_every_eight_hours"], "Checks every 8 hours");
+        assert_eq!(
+            settings["installs_when_closed"],
+            "Installs updates when the app is closed or next opens."
+        );
+        assert_eq!(settings["checks_daily"], "Checks daily");
+        assert_eq!(
+            settings["checks_automatically"],
+            "Asks before installing an update."
+        );
+        assert_eq!(settings["last_checked"], "Last checked {relative}.");
     }
 
     fn strings(value: &serde_json::Value, out: &mut Vec<String>) {

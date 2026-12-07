@@ -83,7 +83,44 @@ final class NativeOnboardingRenderTests: XCTestCase {
     }
 
     @MainActor
-    private func render<V: View>(_ view: V, size: CGSize, to url: URL) throws {
+    func testAgentConfigurationGuidanceRendersWithoutChangingSetup() async throws {
+        let copy = try XCTUnwrap(TCCoreCopy.firstRunCopyJSON().flatMap(FirstRunCopy.decode))
+        let guidance = try XCTUnwrap(copy.agentConfiguration)
+        let runner = FirstRunRunner(state: FirstRunState(step: .welcome), daemon: RecordingFirstRunDaemon())
+        let before = runner.state
+        let directory = ProcessInfo.processInfo.environment["TRACE_COMMONS_SCREENSHOT_DIR"]
+            .map(URL.init(fileURLWithPath:)) ?? FileManager.default.temporaryDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try render(ZStack { FirstRunBackdrop(); WelcomeScreen(copy: copy, runner: runner) },
+            size: CGSize(width: 860, height: 640),
+            to: directory.appendingPathComponent("agent-configuration-welcome.png"), settle: 3)
+        var closed = false
+        try render(ZStack {
+            FirstRunBackdrop()
+            AgentConfigurationScreen(
+                copy: guidance, onClose: { closed = true }, start: copy.welcome.start, onStart: {})
+        },
+            size: CGSize(width: 860, height: 640),
+            to: directory.appendingPathComponent("agent-configuration-inline.png"))
+        XCTAssertFalse(closed)
+        XCTAssertEqual(runner.state, before)
+    }
+
+    /// Get started on the agent guidance hides it and takes Welcome's own
+    /// step to Tools, without a daemon call.
+    @MainActor
+    func testAgentGuidanceGetStartedTakesWelcomesStep() {
+        let daemon = RecordingFirstRunDaemon()
+        let runner = FirstRunRunner(state: FirstRunState(step: .welcome), daemon: daemon)
+        var hidden = false
+        WelcomeScreen.startFromAgentGuidance(runner: runner) { hidden = true }
+        XCTAssertTrue(hidden)
+        XCTAssertEqual(runner.state.step, .tools)
+        XCTAssertTrue(daemon.log.isEmpty)
+    }
+
+    @MainActor
+    private func render<V: View>(_ view: V, size: CGSize, to url: URL, settle: TimeInterval = 0) throws {
         // ImageRenderer cannot draw AppKit-backed TextFields: it emits a
         // yellow placeholder instead. Host the real native hierarchy so this
         // test exercises the same controls the app displays.
@@ -99,6 +136,7 @@ final class NativeOnboardingRenderTests: XCTestCase {
         window.contentView = hosting
         defer { window.close() }
         hosting.layoutSubtreeIfNeeded()
+        if settle > 0 { RunLoop.main.run(until: Date().addingTimeInterval(settle)) }
         window.displayIfNeeded()
         let representation = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: bounds))
         hosting.cacheDisplay(in: bounds, to: representation)

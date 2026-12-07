@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using TraceCommons.App.ViewModels;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 
 namespace TraceCommons.App;
 
@@ -27,6 +28,15 @@ public sealed partial class SessionRootsWindow : Window
     public SessionRootsWindow(DaemonHost host, IReadOnlyList<SourceCandidate> candidates)
     {
         InitializeComponent();
+        // Settings > General's appearance, as on every window (WindowAppearance).
+        if (Content is Microsoft.UI.Xaml.FrameworkElement root)
+        {
+            WindowAppearance.Follow(this, root);
+        }
+
+        // The app's name from brand.rs (tc_app_name), never a literal (W10, WindowTitles).
+        Title = WindowTitles.SessionRoots;
+        WindowClocks.Watch(this);
 
         ViewModel = new SessionRootsViewModel(host, candidates);
         ViewModel.Finished += OnFinished;

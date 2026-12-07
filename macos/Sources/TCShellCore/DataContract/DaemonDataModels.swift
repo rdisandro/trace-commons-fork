@@ -417,6 +417,8 @@ extension DaemonData {
         public static let privacyFilterTransientExhausted = "privacy-filter-transient-exhausted"
         public static let witnessTimeout = "witness_timeout"
         public static let witnessUnreachable = "witness_unreachable"
+        public static let witnessClassifierUnavailable = "witness_classifier_unavailable"
+        public static let witnessRedactionFailed = "witness_redaction_failed"
         public static let witnessAttestationUnavailable = "witness_attestation_unavailable"
         public static let witnessCollateralUnavailable = "witness_collateral_unavailable"
         public static let witnessNotTrusted = "witness-not-trusted"
@@ -430,6 +432,8 @@ extension DaemonData {
             secondLookReviewRequired,
             witnessTimeout,
             witnessUnreachable,
+            witnessClassifierUnavailable,
+            witnessRedactionFailed,
             witnessAttestationUnavailable,
             witnessCollateralUnavailable,
             witnessNotTrusted,
@@ -461,6 +465,11 @@ extension DaemonData {
         /// Explicit CLI setup completion for the current enrollment. Absent
         /// on older daemons, which retain shell-local completion behavior.
         public let setupComplete: Bool?
+        /// Stable enrollment fingerprint for the expected scope of complete_setup.
+        public let setupScope: String?
+        /// Oldest trace observed under this enrollment, owned durably by the
+        /// daemon. Missing/null cannot establish graph age on older daemons.
+        public let firstTraceAt: Date?
         /// Opaque account binding; present whenever the daemon can derive a
         /// scope from its store, signed in or not. Not proof of sign-in: read
         /// `loggedIn` for that.
@@ -471,6 +480,13 @@ extension DaemonData {
         /// chosen; `nil` otherwise, and from a daemon predating it. A label,
         /// never shown as text.
         public let consentHold: String?
+        /// `true` while an in-effect Terms of Service version is published
+        /// that this person has not accepted: the daemon uploads nothing.
+        /// Separate from `paused`. `nil` from a daemon predating it.
+        public let termsHold: Bool?
+        /// The version owed while `termsHold`; `nil` otherwise. A version
+        /// id, never shown as text.
+        public let termsVersionOwed: String?
         public let paused: Bool?
         /// Authoritative admission capacity, including eligible Approved entries.
         /// Missing on older daemons; unknown must never establish recovery.
@@ -551,9 +567,13 @@ extension DaemonData {
             case loggedIn = "logged_in"
             case tenantId = "tenant_id"
             case setupComplete = "setup_complete"
+            case setupScope = "setup_scope"
+            case firstTraceAt = "first_trace_at"
             case accountScope = "account_scope"
             case consentScopes = "consent_scopes"
             case consentHold = "consent_hold"
+            case termsHold = "terms_hold"
+            case termsVersionOwed = "terms_version_owed"
             case paused
             case queueAtCapacity = "queue_at_capacity"
             case queueCapacityUsed = "queue_capacity_used"
@@ -986,6 +1006,7 @@ extension DaemonData {
         public let geminiSourceMode: String?
         public let clineSourceMode: String?
         public let opencodeSourceMode: String?
+        public let antigravitySourceMode: String?
         /// The declared trajectory folder's mode; the path is never sent.
         public let trajectorySourceMode: String?
         /// Whether Insights may read the proxy ledger (owner decision D3,
@@ -1010,6 +1031,7 @@ extension DaemonData {
         public let subscriptionUsageCodexEnabled: Bool?
         public let subscriptionUsageClaudeEnabled: Bool?
         public let subscriptionUsageClaudeOn: Bool?
+        public let subscriptionUsageGeminiOn: Bool?
         /// The weekly summary card's only switch (owner decisions D1 and D4,
         /// open; on by default). The Insights window passes it to the core's
         /// `comparisons`; `nil` from a daemon that predates it.
@@ -1054,6 +1076,7 @@ extension DaemonData {
             case geminiSourceMode = "gemini_source_mode"
             case clineSourceMode = "cline_source_mode"
             case opencodeSourceMode = "opencode_source_mode"
+            case antigravitySourceMode = "antigravity_source_mode"
             case trajectorySourceMode = "trajectory_source_mode"
             case insightsLedgerFeed = "insights_ledger_feed"
             case insightsContextThreshold = "insights_context_threshold"
@@ -1062,6 +1085,7 @@ extension DaemonData {
             case subscriptionUsageCodexEnabled = "subscription_usage_codex_enabled"
             case subscriptionUsageClaudeEnabled = "subscription_usage_claude_enabled"
             case subscriptionUsageClaudeOn = "subscription_usage_claude_on"
+            case subscriptionUsageGeminiOn = "subscription_usage_gemini_on"
             case insightsRecapCardEnabled = "insights_recap_card_enabled"
             case settlementEstimateEnabled = "settlement_estimate_enabled"
             case missionsEnabled = "missions_enabled"

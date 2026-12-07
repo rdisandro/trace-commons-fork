@@ -119,6 +119,97 @@ public struct ManagedToolAvailability: Decodable, Equatable, Identifiable, Senda
         return url
     }
     enum CodingKeys: String, CodingKey { case tool, installed; case installURL = "install_url" }
+
+    public init(tool: String, installed: Bool, installURL: String = "") {
+        self.tool = tool
+        self.installed = installed
+        self.installURL = installURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tool = try c.decode(String.self, forKey: .tool)
+        installed = try c.decode(Bool.self, forKey: .installed)
+        installURL = try c.decodeIfPresent(String.self, forKey: .installURL) ?? ""
+    }
+}
+
+/// Red Team sandbox settings sent on `managed_launch_prepare`.
+public struct ManagedSandboxSettings: Codable, Equatable, Sendable {
+    public var inputs: [String]
+    public var outputDir: String?
+    public var allowHosts: [String]
+    public var packages: Bool
+    public var cpus: UInt32?
+    public var memoryMiB: UInt32?
+
+    public init(
+        inputs: [String] = [],
+        outputDir: String? = nil,
+        allowHosts: [String] = [],
+        packages: Bool = false,
+        cpus: UInt32? = nil,
+        memoryMiB: UInt32? = nil
+    ) {
+        self.inputs = inputs
+        self.outputDir = outputDir
+        self.allowHosts = allowHosts
+        self.packages = packages
+        self.cpus = cpus
+        self.memoryMiB = memoryMiB
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case inputs, packages, cpus
+        case outputDir = "output_dir"
+        case allowHosts = "allow_hosts"
+        case memoryMiB = "memory_mib"
+    }
+
+    public func toParams() -> [String: Any] {
+        var out: [String: Any] = [
+            "inputs": inputs,
+            "allow_hosts": allowHosts,
+            "packages": packages,
+        ]
+        if let outputDir, !outputDir.isEmpty { out["output_dir"] = outputDir }
+        if let cpus { out["cpus"] = cpus }
+        if let memoryMiB { out["memory_mib"] = memoryMiB }
+        return out
+    }
+}
+
+/// Launch-sheet state for Red Team sandbox files, output folder, and firewall.
+/// Network access is off by default.
+public struct RedTeamSandboxDraft: Equatable, Sendable {
+    public var inputs: [String] = []
+    public var outputDir: String? = nil
+    public var networkEnabled: Bool = false
+    public var allowHosts: [String] = []
+    public var packages: Bool = false
+
+    public init(
+        inputs: [String] = [],
+        outputDir: String? = nil,
+        networkEnabled: Bool = false,
+        allowHosts: [String] = [],
+        packages: Bool = false
+    ) {
+        self.inputs = inputs
+        self.outputDir = outputDir
+        self.networkEnabled = networkEnabled
+        self.allowHosts = allowHosts
+        self.packages = packages
+    }
+
+    public func sandboxSettings() -> ManagedSandboxSettings {
+        ManagedSandboxSettings(
+            inputs: inputs,
+            outputDir: outputDir,
+            allowHosts: networkEnabled ? allowHosts : [],
+            packages: networkEnabled && packages
+        )
+    }
 }
 
 public struct ManagedSnapshot: Decodable, Equatable, Sendable {
@@ -243,13 +334,20 @@ public enum ManagedSurface {
     /// The Start button's key for a tool, or nil for a tool this shell
     /// does not know.
     public static func startKey(_ tool: String) -> String? {
-        signInTools.contains(tool) ? "start_" + tool : nil
+        ["claude", "codex", "opencode", "red_team"].contains(tool) ? "start_" + tool : nil
+    }
+
+    /// Whether the launch dialog draws Red Team Files and Network sections.
+    public static func showsSandboxSection(for tool: String) -> Bool {
+        tool == "red_team"
     }
 
     /// The Add sheet's sign-in types. Signed in, NEAR AI is not offered: the
     /// sign-in entries already run on it, with no key. Signed out, a pasted
     /// key stays the fallback.
     public static func connectionOptions(signedIn: Bool, tool: String = "claude") -> [String] {
+        // Red Team runs only on NEAR AI.
+        if tool == "red_team" { return ["near_ai"] }
         // OpenCode has no subscription flow. A saved NEAR AI connection for
         // it uses a pasted key and names its own model, even while signed
         // in; the sign-in entry starts on the default its proxy names.
@@ -272,7 +370,7 @@ public enum ManagedSurface {
 
     /// The tool's name key, or nil for a tool this shell does not know.
     public static func toolKey(_ tool: String) -> String? {
-        ["claude", "codex", "opencode"].contains(tool) ? tool : nil
+        ["claude", "codex", "opencode", "red_team"].contains(tool) ? tool : nil
     }
 
     /// A failed action is said in the shared copy, never as the daemon's
@@ -314,6 +412,8 @@ public enum ManagedSurface {
         // line that says what to remove.
         let projectSetsAutoModeServer = "managed-project-sets-auto-mode-server"
         if code == projectSetsAutoModeServer || message == projectSetsAutoModeServer { return "project_sets_auto_mode_server" }
+        if code == "red_team_unavailable" || message == "red_team_unavailable" { return "red_team_unavailable" }
+        if code == "red_team_needs_near_ai" || message == "red_team_needs_near_ai" { return "red_team_needs_near_ai" }
         return "action_failed"
     }
 
@@ -483,13 +583,22 @@ public struct ManagedModelCatalogue: Decodable, Equatable, Sendable {
     public let background: [String: ManagedBackgroundEntry]
     /// Each distinct list of allowed background ids (`background_sets`).
     public let backgroundSets: [[String]]
+    /// Extra model metadata referenced by `backgroundSets` when the tool's
+    /// selectable `models` list is a filtered subset (e.g. Red Team's
+    /// abliterated main models paired with Flash background models).
+    public let backgroundModels: [ManagedModel]
+    /// For Claude: the models Claude Desktop's route accepts
+    /// (`desktop_models`). Nil from an older daemon or another tool.
+    public let desktopModels: [String]?
 
     private enum CodingKeys: String, CodingKey {
+        case desktopModels = "desktop_models"
         case models, `default`, favorites
         case unavailableFavorites = "unavailable_favorites"
         case tierOrder = "tier_order"
         case background
         case backgroundSets = "background_sets"
+        case backgroundModels = "background_models"
     }
 
     public init(from decoder: Decoder) throws {
@@ -501,10 +610,13 @@ public struct ManagedModelCatalogue: Decodable, Equatable, Sendable {
         tierOrder = try container.decodeIfPresent([String].self, forKey: .tierOrder) ?? []
         background = try container.decodeIfPresent([String: ManagedBackgroundEntry].self, forKey: .background) ?? [:]
         backgroundSets = try container.decodeIfPresent([[String]].self, forKey: .backgroundSets) ?? []
+        backgroundModels = try container.decodeIfPresent([ManagedModel].self, forKey: .backgroundModels) ?? []
+        desktopModels = try container.decodeIfPresent([String].self, forKey: .desktopModels)
     }
 
     private init(models: [ManagedModel], default: String?, favorites: [String], unavailableFavorites: [String],
-                 tierOrder: [String], background: [String: ManagedBackgroundEntry], backgroundSets: [[String]]) {
+                 tierOrder: [String], background: [String: ManagedBackgroundEntry], backgroundSets: [[String]],
+                 backgroundModels: [ManagedModel] = [], desktopModels: [String]? = nil) {
         self.models = models
         self.default = `default`
         self.favorites = favorites
@@ -512,15 +624,34 @@ public struct ManagedModelCatalogue: Decodable, Equatable, Sendable {
         self.tierOrder = tierOrder
         self.background = background
         self.backgroundSets = backgroundSets
+        self.backgroundModels = backgroundModels
+        self.desktopModels = desktopModels
+    }
+
+    /// The catalogue Claude Desktop's setup sheet lists: cut to the models
+    /// its route accepts, with the default moved to the first of them when
+    /// it is not one. Unchanged when the daemon sends no such list.
+    public func forClaudeDesktop() -> ManagedModelCatalogue {
+        guard let desktopModels else { return self }
+        let allowed = Set(desktopModels)
+        let def = `default`.flatMap { allowed.contains($0) ? $0 : nil }
+            ?? models.first { allowed.contains($0.id) }?.id
+        return restricted(to: allowed, default: def)
     }
 
     /// This catalogue cut to `allowed`, its default replaced: the shape the
     /// background picker lists, through the model picker's own options.
     func restricted(to allowed: Set<String>, default: String?) -> ManagedModelCatalogue {
-        ManagedModelCatalogue(
-            models: models.filter { allowed.contains($0.id) }, default: `default`,
+        var seen = Set<String>()
+        var pool: [ManagedModel] = []
+        for model in models + backgroundModels where allowed.contains(model.id) && seen.insert(model.id).inserted {
+            pool.append(model)
+        }
+        return ManagedModelCatalogue(
+            models: pool, default: `default`,
             favorites: favorites.filter(allowed.contains), unavailableFavorites: [],
-            tierOrder: tierOrder, background: background, backgroundSets: backgroundSets)
+            tierOrder: tierOrder, background: background, backgroundSets: backgroundSets,
+            backgroundModels: backgroundModels)
     }
 
     /// This catalogue with `managed_model_favorite_set`'s answer, the
@@ -534,7 +665,8 @@ public struct ManagedModelCatalogue: Decodable, Equatable, Sendable {
             models: models, default: `default`,
             favorites: models.map(\.id).filter(held.contains),
             unavailableFavorites: unavailableFavorites.filter(held.contains),
-            tierOrder: tierOrder, background: background, backgroundSets: backgroundSets)
+            tierOrder: tierOrder, background: background, backgroundSets: backgroundSets,
+            backgroundModels: backgroundModels)
     }
 }
 
@@ -859,7 +991,7 @@ public extension ManagedSurface {
     /// collection opt-in, or a picked model where `offersModelChoice`.
     static func launchParams(
         account: ManagedAccount, cwd: String?, requestID: String, generation: UInt64,
-        model: String?, collectTraces: Bool
+        model: String?, collectTraces: Bool, sandbox: ManagedSandboxSettings? = nil
     ) -> [String: Any] {
         var params: [String: Any] = [
             "request_id": requestID, "purpose": "coding", "tool": account.tool,
@@ -874,6 +1006,9 @@ public extension ManagedSurface {
         } else if offersModelChoice(tool: account.tool, connection: account.connection),
                   let model, model != defaultModel {
             params["model"] = model
+        }
+        if account.tool == "red_team", let sandbox {
+            params["sandbox"] = sandbox.toParams()
         }
         return params
     }
@@ -892,6 +1027,7 @@ public extension ManagedSnapshot {
 
     /// Explicitly reported missing tools, in the same order as launch buttons.
     /// An older daemon without availability rows cannot establish absence.
+    /// Red Team is not one: it is set up from Settings (`redTeamSetup`).
     var missingInstallTools: [ManagedToolAvailability] {
         ManagedSurface.supportedTools.compactMap { tool in
             tools?.first { $0.tool == tool && !$0.installed }
@@ -899,14 +1035,29 @@ public extension ManagedSnapshot {
     }
 
     var setupTools: [String] { ManagedSurface.setupTools(tools) }
+
+    /// Red Team's runtime, from the daemon's `red_team` row; nil while the
+    /// daemon sends none (the flag is off, or an older daemon).
+    var redTeamSetup: RedTeamSetup? {
+        guard let row = tools?.first(where: { $0.tool == "red_team" }) else { return nil }
+        return row.installed ? .installed : .notInstalled
+    }
     var needsToolInstallation: Bool {
         guard let tools else { return false }
         return !tools.contains { ManagedSurface.supportedTools.contains($0.tool) && $0.installed }
     }
     func canLaunch(tool: String) -> Bool {
+        if tool == "red_team" {
+            return tools?.first { $0.tool == "red_team" }?.installed == true
+        }
         guard ManagedSurface.supportedTools.contains(tool) else { return false }
         guard let tools else { return true }
         return tools.first { $0.tool == tool }?.installed == true
+    }
+
+    /// Tools offered by the daemon's snapshot (hides `red_team` when omitted).
+    var visibleTools: [ManagedToolAvailability] {
+        (tools ?? []).filter { ManagedSurface.toolKey($0.tool) != nil }
     }
 
     /// A running, starting or unknown session holds its account: no sign-in,
@@ -951,6 +1102,18 @@ public extension ManagedSnapshot {
         asksForTerminal ? picked : nil
     }
 
+    /// Where a launch dialog says the session opens: herdr while sessions
+    /// are grouped there (owner, 2026-11-03), whatever terminal is picked;
+    /// else the terminal picked in a dialog that asks; else the daemon's own
+    /// line.
+    func launchDestination(picked: String?) -> String? {
+        if capabilities.herdrGrouping != true, asksForTerminal,
+           let name = terminalChoices.first(where: { $0.id == picked })?.name {
+            return name
+        }
+        return ManagedSurface.sessionDestination(capabilities)
+    }
+
     /// The terminal a launch dialog that asks starts on: the current one
     /// when it is installed, else the first installed.
     var proposedTerminal: String? {
@@ -971,11 +1134,15 @@ public extension ManagedSnapshot {
     /// sends no `tools` offers no OpenCode button (fail closed), while
     /// Claude Code and Codex keep `canLaunch`'s older-daemon reading.
     var signInStartTools: [String] {
-        ManagedSurface.signInTools.filter { tool in
+        var list = ManagedSurface.signInTools.filter { tool in
             guard signInEntry(tool) != nil, canLaunch(tool: tool) else { return false }
             guard tool == "opencode" else { return true }
             return tools?.first { $0.tool == tool }?.installed == true
         }
+        if signInEntry("red_team") != nil, canLaunch(tool: "red_team") {
+            list.append("red_team")
+        }
+        return list
     }
 
     /// The `managed_launch_prepare` request that starts `tool` on the NEAR
@@ -983,7 +1150,8 @@ public extension ManagedSnapshot {
     /// button. It names no model: the session's proxy pins one. A nil `cwd`
     /// names no folder, and the daemon starts the session in the person's
     /// home folder (owner, 2026-10-29).
-    func signInLaunchParams(tool: String, cwd: String?, requestID: String) -> [String: Any]? {
+    func signInLaunchParams(tool: String, cwd: String?, requestID: String,
+                            sandbox: ManagedSandboxSettings? = nil) -> [String: Any]? {
         guard signInStartTools.contains(tool), let entry = signInEntry(tool) else { return nil }
         var params: [String: Any] = [
             "request_id": requestID, "purpose": "coding", "tool": entry.tool,
@@ -991,6 +1159,7 @@ public extension ManagedSnapshot {
             "expected_generation": generations[entry.tool] ?? 0, "save_default": false,
         ]
         if let cwd { params["cwd"] = cwd }
+        if let sandbox { params["sandbox"] = sandbox.toParams() }
         return params
     }
 }
@@ -1015,5 +1184,20 @@ public struct ManagedCLIOptionsDrafts: Equatable, Sendable {
 
     public mutating func saved(tool: String, options: String) {
         if values[tool] == options { values.removeValue(forKey: tool) }
+    }
+}
+
+/// Whether Red Team's runtime is installed in `<config>/red-team/runtime`.
+public enum RedTeamSetup: Equatable, Sendable { case notInstalled, installed }
+
+/// The Private AI tab's Red Team setup card: offered while the runtime is
+/// not installed, until dismissed. Setup itself lives in Settings' Red
+/// Team row; once installed, Start Red Team joins the NEAR AI card.
+public enum RedTeamSetupCard {
+    /// The `UserDefaults` key holding the card's dismissal.
+    public static let dismissedKey = "redTeamSetupCardDismissed"
+
+    public static func offered(setup: RedTeamSetup?, dismissed: Bool) -> Bool {
+        setup == .notInstalled && !dismissed
     }
 }

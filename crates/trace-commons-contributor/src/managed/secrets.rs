@@ -25,6 +25,36 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
+/// Serializable secret wrapper whose `Debug` implementation never prints the
+/// secret value. Used only for the Red Team daemon -> helper key handoff in
+/// `LaunchContext::red_team_key`.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct RedactedSecret(String);
+
+impl RedactedSecret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    // Its callers are Apple silicon macOS and Windows only; a test build
+    // elsewhere compiles it with no caller, which -D warnings fails.
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), windows, test))]
+    #[cfg_attr(
+        not(any(all(target_os = "macos", target_arch = "aarch64"), windows)),
+        allow(dead_code)
+    )]
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RedactedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedactedSecret([redacted])")
+    }
+}
+
 pub struct SecretStore {
     service: String,
 }
@@ -78,9 +108,11 @@ impl SecretStore {
     pub fn put(&self, id: AccountId, key: &ApiKey) -> Result<(), ManagedError> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            self.entry(id)?
-                .set_password(key.expose())
-                .map_err(|_| ManagedError::StorageUnavailable)
+            crate::daemon::outside_runtime(|| {
+                self.entry(id)?
+                    .set_password(key.expose())
+                    .map_err(|_| ManagedError::StorageUnavailable)
+            })
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
@@ -92,11 +124,13 @@ impl SecretStore {
     pub fn get(&self, id: AccountId) -> Result<ApiKey, ManagedError> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            ApiKey::new(
-                self.entry(id)?
-                    .get_password()
-                    .map_err(|_| ManagedError::StorageUnavailable)?,
-            )
+            crate::daemon::outside_runtime(|| {
+                ApiKey::new(
+                    self.entry(id)?
+                        .get_password()
+                        .map_err(|_| ManagedError::StorageUnavailable)?,
+                )
+            })
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
@@ -108,10 +142,10 @@ impl SecretStore {
     pub fn delete(&self, id: AccountId) -> Result<(), ManagedError> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            match self.entry(id)?.delete_credential() {
+            crate::daemon::outside_runtime(|| match self.entry(id)?.delete_credential() {
                 Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
                 Err(_) => Err(ManagedError::StorageUnavailable),
-            }
+            })
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {

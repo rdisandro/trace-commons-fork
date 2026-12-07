@@ -112,6 +112,9 @@ pub struct FrameCopy {
     /// `private_ai.title_bold`, and free to diverge: one names a step, the
     /// other ends a title. DRAFT, NEEDS APPROVAL.
     pub step_private_ai: &'static str,
+    /// The animated first run's Terms step, near the end, before Join
+    /// (owner, 2026-11-09). DRAFT, NEEDS APPROVAL.
+    pub step_terms: &'static str,
     /// Approved 2026-10-08 (button rule). On Uses it opens the per-repo
     /// rules in place (Ron, 2026-11-05).
     pub custom_setup_instead: &'static str,
@@ -206,11 +209,45 @@ pub struct WelcomeCopy {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WelcomeLegalCopy {
+    /// The Terms step's title, before `terms` in bold. DRAFT, NEEDS
+    /// APPROVAL.
+    pub title_light: &'static str,
     pub accept: &'static str,
     pub terms: &'static str,
     pub privacy: &'static str,
     pub terms_url: &'static str,
     pub privacy_url: &'static str,
+    /// The disabled checkbox's hint until the terms have been scrolled to
+    /// the end. DRAFT, NEEDS APPROVAL.
+    pub scroll_hint: &'static str,
+    /// While the terms document loads. DRAFT, NEEDS APPROVAL.
+    pub loading: &'static str,
+    /// When the terms document could not be loaded. DRAFT, NEEDS APPROVAL.
+    pub failed: &'static str,
+    /// Re-runs the load after `failed`. DRAFT, NEEDS APPROVAL.
+    pub retry: &'static str,
+    /// Under the terms while the published version has `in_effect: false`
+    /// (the current documents are not valid, owner 2026-11-09). DRAFT,
+    /// NEEDS APPROVAL.
+    pub not_in_effect: &'static str,
+    /// The terms sheet's accept button, after new terms are published.
+    /// DRAFT, NEEDS APPROVAL.
+    pub accept_button: &'static str,
+}
+
+/// New Terms of Service after onboarding: the Home notice and the menu bar
+/// row the owner asked for (2026-11-09). Their wording is DRAFT, NEEDS
+/// APPROVAL (copy guide rule 9).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TermsHoldCopy {
+    /// DRAFT, NEEDS APPROVAL.
+    pub notice_title: &'static str,
+    /// DRAFT, NEEDS APPROVAL.
+    pub notice_body: &'static str,
+    /// The notice's one button; opens the terms sheet. DRAFT, NEEDS APPROVAL.
+    pub review: &'static str,
+    /// The menu bar dropdown's row. DRAFT, NEEDS APPROVAL.
+    pub menu_row: &'static str,
 }
 
 /// Traces: what the watched tools' traces could earn. The titles and
@@ -221,6 +258,9 @@ pub struct TracesCopy {
     pub title_bold: &'static str,
     /// Under the count of the watched tools' traces.
     pub on_this_mac: &'static str,
+    /// `on_this_mac` for a shell that does not run on a Mac (owner,
+    /// 2026-11-17).
+    pub on_this_computer: &'static str,
     /// The one line under the count once traces are found. No figure: the
     /// MVP names no amount, in points or dollars (owner, 2026-11-04: "we have
     /// detected some traces that can earn you credit").
@@ -255,6 +295,9 @@ pub struct FoldersCopy {
     pub title_bold: &'static str,
     pub body: &'static str,
     pub loading: &'static str,
+    /// `loading` for a shell that does not run on a Mac: "this Mac" is
+    /// "this computer" (owner, 2026-11-17).
+    pub loading_this_computer: &'static str,
     pub watch: &'static str,
     pub dont_use: &'static str,
     /// `{tool}`: the row's accessible picker label.
@@ -424,6 +467,8 @@ pub struct UsesCopy {
     /// (on Ask; Automatic reads the mode table's word), and where they go.
     /// DRAFT, NEEDS APPROVAL.
     pub this_mac: &'static str,
+    /// `this_mac` for a shell that does not run on a Mac (owner, 2026-11-17).
+    pub this_computer: &'static str,
     pub you_review: &'static str,
     pub the_commons: &'static str,
     /// Under Automatic before sign-in: sign-in is the last step, and the
@@ -467,9 +512,70 @@ pub struct PrivateAiCopy {
     pub can_connect_one: &'static str,
 }
 
+/// Agent configuration guidance introduced during first run.
+/// The prompt is bundled from the documented example to prevent drift.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AgentConfigurationCopy {
+    pub action: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+    pub prerequisite: &'static str,
+    pub prompt: &'static str,
+    pub copy: &'static str,
+    pub copied: &'static str,
+    pub close: &'static str,
+}
+
+/// The sample prompt the agent guidance copies: the part of
+/// `docs/examples/agent-configuration-prompt.md` after its `---` rule. The
+/// lines above the rule speak to the person reading the doc, not to the
+/// agent, so they never reach the clipboard. The doc names the production
+/// app; a staging build names its own channel instead, so its prompt never
+/// points the agent at production's app and state (`channel`: a staging
+/// build never shows production's command).
+fn agent_configuration_prompt() -> &'static str {
+    static PROMPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        for_channel(
+            after_rule(include_str!(
+                "../../../docs/examples/agent-configuration-prompt.md"
+            )),
+            crate::channel::CHANNEL,
+        )
+    });
+    PROMPT.as_str()
+}
+
+/// The doc's line naming the app the agent configures, for production.
+const PRODUCTION_APP_LINE: &str = "App: the production Near AI Gateway app on this computer.";
+
+/// `prompt` with its app line naming `channel` rather than production.
+fn for_channel(prompt: &str, channel: &str) -> String {
+    prompt.replacen(
+        PRODUCTION_APP_LINE,
+        &PRODUCTION_APP_LINE.replacen("production", channel, 1),
+        1,
+    )
+}
+
+/// What follows the first line that is only `---`, trimmed, or all of `doc`
+/// when there is no such line. A line may end in `\r\n`: a Windows checkout
+/// with `core.autocrlf` gives the included doc CRLF endings, so a search for
+/// `"\n---\n"` would miss the rule there and copy the doc's heading too.
+fn after_rule(doc: &str) -> &str {
+    let mut end = 0;
+    for line in doc.split_inclusive('\n') {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return doc[end..].trim();
+        }
+    }
+    doc.trim()
+}
+
 /// Every first-run string, grouped by screen.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct FirstRunCopy {
+    pub agent_configuration: AgentConfigurationCopy,
     pub frame: FrameCopy,
     pub welcome: WelcomeCopy,
     pub join: JoinCopy,
@@ -479,11 +585,22 @@ pub struct FirstRunCopy {
     pub uses: UsesCopy,
     pub traces: TracesCopy,
     pub private_ai: PrivateAiCopy,
+    pub terms_hold: TermsHoldCopy,
 }
 
 #[must_use]
 pub fn first_run_copy() -> FirstRunCopy {
     FirstRunCopy {
+        agent_configuration: AgentConfigurationCopy {
+            action: "Set up with an agent",
+            title: "Set up with your AI agent",
+            body: "Copy this prompt into an AI agent that can use your terminal.",
+            prerequisite: "Press Get started and sign in first. Keep the app open while we process the request.",
+            prompt: agent_configuration_prompt(),
+            copy: "Copy prompt",
+            copied: "Copied",
+            close: "Close",
+        },
         frame: FrameCopy {
             quick_setup: "Quick setup",
             custom_setup: "Custom setup",
@@ -494,6 +611,7 @@ pub fn first_run_copy() -> FirstRunCopy {
             step_uses: "Uses",
             step_traces: "Traces",
             step_private_ai: "Private AI",
+            step_terms: "Terms",
             custom_setup_instead: "Customize",
             continue_button: "Continue",
             answer_every_tool: "Answer every tool above to continue",
@@ -510,11 +628,19 @@ pub fn first_run_copy() -> FirstRunCopy {
             body: "Private AI solutions that put you in control of your data.",
             start: "Get started",
             legal: WelcomeLegalCopy {
+                title_light: "Read the ",
                 accept: "I accept the Terms of Service",
                 terms: "Terms of Service",
                 privacy: "Privacy Policy",
                 terms_url: crate::channel::TERMS_URL,
                 privacy_url: crate::channel::PRIVACY_URL,
+                // DRAFT, NEEDS APPROVAL (the six strings below).
+                scroll_hint: "Scroll to the end to accept",
+                loading: "Loading the Terms of Service",
+                failed: "Couldn't load the Terms of Service. Check your connection.",
+                retry: "Try again",
+                not_in_effect: "These terms are a draft and are not yet in effect.",
+                accept_button: "Accept",
             },
         },
         join: JoinCopy {
@@ -544,6 +670,7 @@ pub fn first_run_copy() -> FirstRunCopy {
             title_bold: "app watch?",
             body: "We've found the following tools on your device. Traces work by reading coding-agent transcripts from locations you specify. Select an option from each of the tools below to continue.",
             loading: "Looking for coding tools on this Mac…",
+            loading_this_computer: "Looking for coding tools on this computer…",
             // Approved 2026-10-08 (button rule): the picker's answers.
             watch: "Watch",
             dont_use: "Not used",
@@ -646,6 +773,7 @@ pub fn first_run_copy() -> FirstRunCopy {
             private_ai_failed: "The Private AI setting couldn't be saved. Setup hasn't finished; try Start sharing again.",
             complete_failed: "Your choices were saved, but setup couldn't be marked done. Setup hasn't finished; try Start sharing again.",
             this_mac: "This Mac",
+            this_computer: "This computer",
             you_review: "You review",
             the_commons: "The commons",
             automatic_after_sign_in: "Starts when setup finishes after sign-in.",
@@ -657,6 +785,7 @@ pub fn first_run_copy() -> FirstRunCopy {
             title_light: "What your traces ",
             title_bold: "could earn",
             on_this_mac: "traces on this Mac",
+            on_this_computer: "traces on this computer",
             found_credit: "We have detected some traces that can earn you credit.",
             found_could_credit: "We have detected some traces that could earn you credit.",
             credit_depends: "Final credit depends on how many traces are accepted.",
@@ -673,6 +802,14 @@ pub fn first_run_copy() -> FirstRunCopy {
             title_bold: "Private AI",
             can_connect: "of {total} tools can connect",
             can_connect_one: "of {total} tool can connect",
+        },
+        // DRAFT, NEEDS APPROVAL (all four): new notices the owner asked
+        // for on 2026-11-09; their wording is not approved yet.
+        terms_hold: TermsHoldCopy {
+            notice_title: "New Terms of Service",
+            notice_body: "Uploads are paused until you accept the new terms.",
+            review: "Review terms",
+            menu_row: "Uploads paused: new Terms of Service",
         },
     }
 }
@@ -926,6 +1063,37 @@ mod tests {
             json(serde_json::json!({"traces": 10})).as_deref(),
             Some(copy.found_credit)
         );
+    }
+
+    /// The "this computer" captions are the Mac's words with "this Mac"
+    /// replaced (owner, 2026-11-17): for shells that do not run on a Mac.
+    /// The Mac's own words stay as they are.
+    #[test]
+    fn this_computer_captions_are_the_mac_words_for_any_computer() {
+        let copy = first_run_copy();
+        let swap = |mac: &str| {
+            mac.replace("this Mac", "this computer")
+                .replace("This Mac", "This computer")
+        };
+        assert_eq!(copy.uses.this_mac, "This Mac");
+        assert_eq!(copy.uses.this_computer, swap(copy.uses.this_mac));
+        assert_eq!(copy.traces.on_this_mac, "traces on this Mac");
+        assert_eq!(copy.traces.on_this_computer, swap(copy.traces.on_this_mac));
+        assert_eq!(
+            copy.folders.loading,
+            "Looking for coding tools on this Mac…"
+        );
+        assert_eq!(
+            copy.folders.loading_this_computer,
+            swap(copy.folders.loading)
+        );
+        for computer in [
+            copy.uses.this_computer,
+            copy.traces.on_this_computer,
+            copy.folders.loading_this_computer,
+        ] {
+            assert!(!computer.contains("Mac"), "{computer}");
+        }
     }
 
     /// Watching only queues picked past sessions on this Mac and sends
@@ -1183,7 +1351,15 @@ mod tests {
     fn no_two_keys_carry_the_same_string() {
         // The Private AI step's name and its title's bold half read the
         // same; one names a step, the other ends a sentence.
-        const MAY_DIVERGE: &[&[&str]] = &[&[".frame.step_private_ai", ".private_ai.title_bold"]];
+        // The terms reader's retry and Rules' retry read the same today; one
+        // reloads a document over the network, the other rescans folders.
+        const MAY_DIVERGE: &[&[&str]] = &[
+            // Closing agent guidance and closing another onboarding sheet are
+            // independent actions, even when their labels agree.
+            &[".agent_configuration.close", ".frame.close"],
+            &[".frame.step_private_ai", ".private_ai.title_bold"],
+            &[".rules.retry", ".welcome.legal.retry"],
+        ];
         fn leaves(value: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
             match value {
                 serde_json::Value::String(text) => out.push((text.clone(), path.to_owned())),
@@ -1234,6 +1410,65 @@ mod tests {
         }
     }
 
+    /// The copied prompt is the agent's part of the doc alone, and works as
+    /// it is: no doc heading or note to the reader, and no bracketed blank
+    /// left for a person to fill in before pasting it.
+    #[test]
+    fn agent_prompt_is_ready_to_paste() {
+        let prompt = first_run_copy().agent_configuration.prompt;
+        assert!(prompt.starts_with("Configure my "), "{prompt}");
+        assert!(!prompt.contains("# Sample prompt"), "{prompt}");
+        assert!(!prompt.contains("---"), "{prompt}");
+        assert!(!prompt.contains('['), "a blank to fill in: {prompt}");
+        assert!(prompt.contains("Do not approve or submit individual traces"));
+    }
+
+    /// The copied prompt names this build's own channel, so a staging
+    /// build's agent never configures the production app. The doc must keep
+    /// the exact line `for_channel` rewrites, or a staging build would copy
+    /// production's.
+    #[test]
+    fn agent_prompt_names_this_builds_channel() {
+        let prompt = first_run_copy().agent_configuration.prompt;
+        assert_eq!(
+            prompt.matches(PRODUCTION_APP_LINE).count(),
+            usize::from(crate::channel::CHANNEL == "production")
+        );
+        assert!(prompt.contains(&format!(
+            "App: the {} Near AI Gateway app on this computer.",
+            crate::channel::CHANNEL
+        )));
+        let staging = super::for_channel(prompt, "staging");
+        assert!(staging.contains("App: the staging Near AI Gateway app on this computer."));
+        assert!(!staging.contains("production"), "{staging}");
+    }
+
+    /// The defaults keep what the person already chose and leave finishing
+    /// setup to the app, so pasting the prompt unchanged neither replaces
+    /// chosen data uses nor completes setup under an open first run.
+    #[test]
+    fn agent_prompt_defaults_keep_existing_choices() {
+        let prompt = first_run_copy().agent_configuration.prompt;
+        assert!(prompt.contains("Setup: leave setup for me to finish in the app."));
+        assert!(prompt.contains("Data uses: keep my current data uses."));
+        assert!(!prompt.contains("only the required use. Choose no optional uses."));
+    }
+
+    /// The rule is found with either line ending, so a Windows checkout's
+    /// CRLF copy of the doc still splits there.
+    #[test]
+    fn the_prompt_follows_the_rule_with_either_line_ending() {
+        let lf = "# Heading\n\nNote.\n\n---\n\nConfigure my app.\nSecond line.\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(super::after_rule(lf), "Configure my app.\nSecond line.");
+        assert_eq!(
+            super::after_rule(&crlf),
+            "Configure my app.\r\nSecond line."
+        );
+        // A `---` inside a line is not the rule; no rule keeps everything.
+        assert_eq!(super::after_rule("a --- b\nc"), "a --- b\nc");
+    }
+
     #[test]
     fn every_first_run_string_is_non_empty() {
         let value = serde_json::to_value(first_run_copy()).unwrap();
@@ -1270,5 +1505,51 @@ mod tests {
         assert_eq!(line(serde_json::json!({"traces": null})), None);
         assert_eq!(line(serde_json::json!({})), None);
         assert_eq!(traces_estimate_line_json("not json"), None);
+    }
+
+    /// The terms reader's and the terms hold's strings are all present, and
+    /// the labels (buttons, a hint, a row, a title) end without a period;
+    /// only the sentences do.
+    #[test]
+    fn terms_strings_are_present_and_labels_have_no_trailing_period() {
+        let copy = first_run_copy();
+        let legal = &copy.welcome.legal;
+        let hold = &copy.terms_hold;
+        let labels = [
+            legal.scroll_hint,
+            legal.loading,
+            legal.retry,
+            legal.accept_button,
+            hold.notice_title,
+            hold.review,
+            hold.menu_row,
+        ];
+        for label in labels {
+            assert!(!label.trim().is_empty(), "empty label");
+            assert!(!label.ends_with('.'), "{label}");
+        }
+        for sentence in [legal.failed, legal.not_in_effect, hold.notice_body] {
+            assert!(!sentence.trim().is_empty(), "empty sentence");
+            assert!(sentence.ends_with('.'), "{sentence}");
+        }
+        assert_eq!(legal.scroll_hint, "Scroll to the end to accept");
+        assert_eq!(legal.loading, "Loading the Terms of Service");
+        assert_eq!(
+            legal.failed,
+            "Couldn't load the Terms of Service. Check your connection."
+        );
+        assert_eq!(legal.retry, "Try again");
+        assert_eq!(
+            legal.not_in_effect,
+            "These terms are a draft and are not yet in effect."
+        );
+        assert_eq!(legal.accept_button, "Accept");
+        assert_eq!(hold.notice_title, "New Terms of Service");
+        assert_eq!(
+            hold.notice_body,
+            "Uploads are paused until you accept the new terms."
+        );
+        assert_eq!(hold.review, "Review terms");
+        assert_eq!(hold.menu_row, "Uploads paused: new Terms of Service");
     }
 }

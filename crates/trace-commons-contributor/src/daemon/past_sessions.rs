@@ -255,7 +255,7 @@ pub fn rows_for(
         .lock()
         .expect("settings lock")
         .quiescence_secs;
-    let admission_evidence = shared.admission_evidence() == Some(true);
+    let admission_evidence = shared.eligibility_applies() == Some(true);
     let queue = shared.queue.lock().expect("queue lock");
     let latest_at = latest_offers(&queue);
 
@@ -532,7 +532,7 @@ pub async fn include_past_sessions(
         .lock()
         .expect("settings lock")
         .quiescence_secs;
-    let admission_evidence = shared.admission_evidence() == Some(true);
+    let admission_evidence = shared.eligibility_applies() == Some(true);
     let mut skipped: Vec<SkippedSession> = Vec::new();
     let skip = |d: &DiscoveredSession, label: &'static str| SkippedSession {
         session_id: d.session_id.clone(),
@@ -672,17 +672,13 @@ pub async fn include_past_sessions(
         .as_ref()
         .map(|c| c.consent_scopes.clone())
         .unwrap_or_default();
-    let (near_ai, attested_bodies, approval_hold_secs) = {
+    let (attested_bodies, approval_hold_secs) = {
         let s = shared.settings.lock().expect("settings lock");
-        (
-            s.near_ai.clone(),
-            s.ironwire_attested_bodies,
-            s.approval_hold_secs,
-        )
+        (s.ironwire_attested_bodies, s.approval_hold_secs)
     };
     let inputs = cfg
         .as_ref()
-        .map(|c| super::preview::input_fingerprint(c, near_ai.as_ref(), attested_bodies));
+        .map(|c| super::preview::input_fingerprint(c, attested_bodies));
     let terms = super::ipc::ApprovalTerms {
         cfg: cfg.as_ref(),
         scopes: &scopes,

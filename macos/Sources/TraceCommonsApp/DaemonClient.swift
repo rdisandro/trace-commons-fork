@@ -161,6 +161,22 @@ final class DaemonClient: Sendable {
         try call("status", as: DaemonStatus.self)
     }
 
+    func completeSetup(expectedScope: String) throws -> Bool {
+        struct Completion: Decodable { let complete: Bool }
+        return try call("complete_setup", params: ["expected_scope": expectedScope], as: Completion.self).complete
+    }
+
+    /// `terms_accept`: records that the person accepted `terms` and lifts
+    /// the terms hold when it was the version owed. Returns whether a hold
+    /// is still in force. Throws the daemon's `Failure`, whose `message` is
+    /// `terms-version-stale` when the version read is no longer the one
+    /// published.
+    @discardableResult
+    func termsAccept(_ terms: AcceptedTerms) throws -> Bool {
+        let result = try resultObject("terms_accept", params: terms.ipcParams)
+        return result["held"] as? Bool ?? false
+    }
+
     func listPending() throws -> [QueueEntry] {
         try DaemonDecoding.pendingEntries(from: rawResult("list_pending"))
     }
@@ -591,6 +607,27 @@ final class DaemonClient: Sendable {
                 "harness_commit", params: HarnessSurface.commitParams(planID: planID)))
     }
 
+    /// Inspects Hermes discovery, routing state, profiles, and NEAR AI plugin status.
+    func hermesStatus(profile: String? = nil) throws -> HermesDaemonStatus {
+        var params: [String: Any] = [:]
+        if let profile { params["profile"] = profile }
+        return try call("hermes_status", params: params, as: HermesDaemonStatus.self)
+    }
+
+    /// Installs the bundled NEAR AI Hermes plugin, skill, and optional SOUL.md starter.
+    func hermesInstallPlugin(
+        profile: String? = nil,
+        withSoul: Bool = false,
+        forceSoul: Bool = false
+    ) throws -> HermesPluginInstallReport {
+        var params: [String: Any] = [
+            "with_soul": withSoul,
+            "force_soul": forceSoul,
+        ]
+        if let profile { params["profile"] = profile }
+        return try call("hermes_install_plugin", params: params, as: HermesPluginInstallReport.self)
+    }
+
     // MARK: - The key this destination answers with
 
     /// What this machine holds, and -- when this shell can name the attempt
@@ -777,14 +814,6 @@ final class DaemonClient: Sendable {
         var params: [String: Any] = ["invite": invite]
         if !scopes.isEmpty { params["scopes"] = scopes }
         return try call("enroll", params: params, as: EnrollResult.self)
-    }
-
-    /// Records that the NEAR AI first-use notice was actually shown to the
-    /// person in this UI. Callers must not call this without having shown
-    /// that notice text first -- see "### `acknowledge_near_ai_notice`" in
-    /// the contract: it is audited on the caller's unverified word.
-    func acknowledgeNearAINotice() throws {
-        _ = try rawResult("acknowledge_near_ai_notice")
     }
 
     /// Records that the notice after a legacy invite identity moved to a
@@ -1202,6 +1231,8 @@ enum DaemonEventParser {
             struct StatusWrapper: Decodable { let status: DaemonStatus }
             let status = (try? DaemonDecoding.decoder().decode(StatusWrapper.self, from: data))?.status
             return .snapshot(pending: pending, status: status ?? .unknown)
+        case "feature_flags_changed":
+            return .featureFlagsChanged
         case "queue_changed":
             return .queueChanged
         case "status_changed":

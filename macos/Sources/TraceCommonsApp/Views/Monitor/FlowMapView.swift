@@ -66,38 +66,45 @@ struct FlowMapView: View {
     private var motion: MapTransferRun? { reduceMotion ? nil : transferRun }
 
     var body: some View {
+        #if DEBUG
+        let _ = FlowMapBodies.maps += 1
+        #endif
         GeometryReader { proxy in
             let fit = FlowMapGeometry(size: proxy.size, zoom: zoom, focus: focus, space: scene.space)
             let library = libraryOnMap
             let resting = Self.restingMotion(
                 reduceMotion: reduceMotion, flows: scene.flows, healthy: state.isHealthy, library: library != nil)
             ZStack(alignment: .topLeading) {
-                // One timeline for everything on the map that moves at
-                // rest: the arcs' dashes and the library. Only what moves
-                // is redrawn on a tick: the arcs (a few strokes) and the
-                // library; the nodes, their names and logos are drawn once
-                // per change, on the canvas between them.
-                GlassAnimationTimeline(minimumInterval: resting.interval, paused: resting.paused) { date in
-                    ZStack(alignment: .topLeading) {
-                        Canvas { context, _ in
-                            drawArcs(in: &context, fit: fit, phase: reduceMotion ? 0 : Self.dashPhase(at: date))
-                        }
-                        .accessibilityHidden(true)
+                // What moves at rest runs on two timelines, each at its own
+                // rate: the arcs' dashes (a few strokes) at 30 frames a
+                // second, and the library at its own, slower rate. The
+                // library was on the dashes' timeline, so its mesh was
+                // drawn 30 times a second, the map's main cost at rest.
+                // The nodes, their names and logos sit between them and are
+                // drawn once per change.
+                GlassAnimationTimeline(minimumInterval: FlowMapView.dashInterval, paused: !resting.dashes) { date in
+                    Canvas { context, _ in
+                        drawArcs(in: &context, fit: fit, phase: reduceMotion ? 0 : Self.dashPhase(at: date))
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .accessibilityHidden(true)
+                }
 
-                        FlowMapStillLayer(key: stillKey(fit: fit)) { context in
-                            drawStill(in: &context, fit: fit)
-                        }
-                        .equatable()
-                        .accessibilityHidden(true)
+                FlowMapStillLayer(key: stillKey(fit: fit)) { context in
+                    drawStill(in: &context, fit: fit)
+                }
+                .equatable()
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .accessibilityHidden(true)
 
-                        // The Traces map's library: the station, or on the
-                        // standard map the orb (owner, 2026-10-16 and
-                        // 2026-10-19).
-                        if let library, case .library(let active) = library.kind {
-                            libraryArt(lit: active, style: mapStyle, scale: fit.scale, date: date)
-                                .position(fit.point(library.at))
-                                .allowsHitTesting(false)
-                        }
+                // The Traces map's library: the station, or on the
+                // standard map the orb (owner, 2026-10-16 and
+                // 2026-10-19).
+                if let library, case .library(let active) = library.kind {
+                    GlassAnimationTimeline(minimumInterval: GlassLibraryStation.frameInterval, paused: !resting.turns) { date in
+                        libraryArt(lit: active, style: mapStyle, scale: fit.scale, date: date)
+                            .position(fit.point(library.at))
+                            .allowsHitTesting(false)
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 }
@@ -215,6 +222,9 @@ struct FlowMapView: View {
     /// It turns with the map's own timeline (`date`), not one of its own.
     @ViewBuilder
     private func libraryArt(lit: Bool, style: TracesMapStyle, scale: CGFloat, date: Date) -> some View {
+        #if DEBUG
+        let _ = FlowMapBodies.library += 1
+        #endif
         switch style {
         case .launch:
             GlassLibraryStation(lit: lit, date: date)
@@ -232,15 +242,17 @@ struct FlowMapView: View {
         return scene.nodes.first(where: { $0.id == "library" })
     }
 
-    /// How the map's resting timeline runs: at 30 frames a second while
-    /// arcs carry moving dashes (as before), at the library's own rate
-    /// while only the library turns, and not at all when nothing moves or
-    /// under Reduce Motion.
+    /// The arcs' dashes' frame rate: 30 a second, as they always ran.
+    static let dashInterval: Double = 1 / 30
+
+    /// What moves on the map at rest: the arcs' dashes while flows are
+    /// live and healthy, the library while there is one. Nothing moves
+    /// under Reduce Motion. Each runs on its own timeline, so the library
+    /// turns at its own rate (`GlassLibraryStation.frameInterval`) whether
+    /// or not the dashes run.
     static func restingMotion(reduceMotion: Bool, flows: Bool, healthy: Bool, library: Bool)
-        -> (interval: Double, paused: Bool) {
-        let dashes = !reduceMotion && flows && healthy
-        let turns = !reduceMotion && library
-        return (dashes ? 1 / 30 : GlassLibraryStation.frameInterval, !(dashes || turns))
+        -> (dashes: Bool, turns: Bool) {
+        (!reduceMotion && flows && healthy, !reduceMotion && library)
     }
 
     /// A flowing arc's dashes, in map units: 4 drawn, 8 gap.
@@ -276,6 +288,9 @@ struct FlowMapView: View {
     /// The arcs, under everything else; the only part of the map drawn
     /// again on each tick of its timeline.
     private func drawArcs(in context: inout GraphicsContext, fit: FlowMapGeometry, phase: Double) {
+        #if DEBUG
+        FlowMapBodies.arcs += 1
+        #endif
         for arc in scene.arcs {
             var path = Path()
             path.move(to: fit.point(arc.from))
@@ -315,6 +330,9 @@ struct FlowMapView: View {
     /// The nodes and the overflow counts, over the arcs: drawn only when
     /// `stillKey` changes.
     private func drawStill(in context: inout GraphicsContext, fit: FlowMapGeometry) {
+        #if DEBUG
+        FlowMapBodies.still += 1
+        #endif
         for node in scene.nodes {
             drawNode(node, in: &context, fit: fit)
         }
@@ -473,11 +491,14 @@ struct FlowMapView: View {
         let slab = Path(roundedRect: CGRect(x: centre.x - half, y: centre.y - 5 * s, width: half * 2, height: 10 * s),
                         cornerRadius: 4 * s)
         context.fill(slab, with: .linearGradient(
-            Gradient(colors: [GlassTokens.Color.statusOff.color.opacity(0.75), GlassTokens.Color.statusOff.color]),
+            Gradient(colors: [GlassTokens.Color.mapPadSlab.color.opacity(0.75), GlassTokens.Color.mapPadSlab.color]),
             startPoint: CGPoint(x: centre.x, y: centre.y - 5 * s), endPoint: CGPoint(x: centre.x, y: centre.y + 5 * s)))
         context.fill(Path(roundedRect: CGRect(x: centre.x - 24 * s, y: centre.y + 5 * s, width: 48 * s, height: 6 * s),
                           cornerRadius: 3 * s), with: .color(GlassTokens.Color.mapNodeOff.color))
-        let steel = GlassTokens.Color.statusOff.color.opacity(0.7)
+        // The slab and the tower each take their own token, darker than
+        // statusOff in Light, so each clears 3:1 where it is drawn lightest
+        // (owner, 2026-11-20: "Raise to pass, both apps").
+        let steel = GlassTokens.Color.mapPadTower.color.opacity(0.7)
         context.fill(Path(roundedRect: CGRect(x: centre.x + 28 * s, y: centre.y - 55 * s, width: 4 * s, height: 50 * s),
                           cornerRadius: 2 * s), with: .color(steel))
         context.fill(Path(roundedRect: CGRect(x: centre.x + 14 * s, y: centre.y - 43 * s, width: 16 * s, height: 3 * s),
@@ -608,6 +629,9 @@ struct FlowMapView: View {
     }
 
     private func target(_ node: FlowMapScene.Node, fit: FlowMapGeometry) -> some View {
+        #if DEBUG
+        FlowMapBodies.targets += 1
+        #endif
         let side = max(24, (node.radius * 2 + 8) * fit.scale)
         return Button {
             if let onSelectFolder, let projectID = Self.folderID(node.id) { onSelectFolder(projectID) }
@@ -818,3 +842,30 @@ struct FlowMapGeometry: Equatable {
         CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale)
     }
 }
+
+#if DEBUG
+/// What the Traces map drew since the last reset, counted, not timed: a
+/// tick of its timelines should redraw only the arcs and the library, and
+/// a change to the scene the map once (`FlowMapRedrawTests`).
+@MainActor
+enum FlowMapBodies {
+    /// `FlowMapView.body` passes.
+    static var maps = 0
+    /// Arcs canvas draws, one per dash tick.
+    static var arcs = 0
+    /// Library frames, one per library tick.
+    static var library = 0
+    /// Still layer draws: nodes, names and logos.
+    static var still = 0
+    /// Node controls built.
+    static var targets = 0
+
+    static func reset() {
+        maps = 0
+        arcs = 0
+        library = 0
+        still = 0
+        targets = 0
+    }
+}
+#endif

@@ -48,9 +48,9 @@ struct ManagedSessionsSection: View {
                     launching = nil
                     launch(choice.tool, in: path)
                 },
-                onOpenWithSettings: { path, settings in
+                onOpenWithSettings: { path, settings, sandbox in
                     launching = nil
-                    launch(choice.tool, in: path, settings: settings)
+                    launch(choice.tool, in: path, settings: settings, sandbox: sandbox)
                 },
                 terminal: $launchTerminal
             ).environmentObject(model)
@@ -191,9 +191,11 @@ struct ManagedSessionsSection: View {
 
     /// The launch, in the folder chosen in the dialog; with none, the daemon
     /// starts it in the person's home folder.
-    private func launch(_ tool: String, in path: String?, settings: ManagedFolderDraft? = nil) {
+    private func launch(_ tool: String, in path: String?, settings: ManagedFolderDraft? = nil,
+                        sandbox: ManagedSandboxSettings? = nil) {
         guard !model.managedBusy,
-              var params = model.managedSnapshot?.signInLaunchParams(tool: tool, cwd: path, requestID: UUID().uuidString)
+              var params = model.managedSnapshot?.signInLaunchParams(
+                tool: tool, cwd: path, requestID: UUID().uuidString, sandbox: sandbox)
         else { return }
         if let settings {
             let capabilities = model.managedSnapshot?.capabilities
@@ -481,6 +483,7 @@ enum ManagedWords {
         case "claude": .claudeCode
         case "codex": .codex
         case "opencode": .openCode
+        case "red_team": .redTeam
         default: .other(initials: String(tool.prefix(2)).capitalized)
         }
     }
@@ -500,7 +503,7 @@ enum ManagedWords {
 // MARK: - Dialogs
 
 /// An eyebrow label over a control, as `GlassTextField` lays out its own.
-private struct ManagedField<Content: View>: View {
+struct ManagedField<Content: View>: View {
     let label: String
     @ViewBuilder let content: Content
 
@@ -597,6 +600,7 @@ struct ManagedLaunchSheet: View {
     @EnvironmentObject private var model: AppModel
     @State private var accountID = ""
     @State private var folderDraft = ManagedFolderDraft()
+    @State private var sandboxDraft = RedTeamSandboxDraft()
     @State private var loadedAccountID: String?
     /// NEAR AI's chat models for the chosen account's tool: nil until read,
     /// or when they could not be (offline, timeout, NEAR AI down).
@@ -604,15 +608,10 @@ struct ManagedLaunchSheet: View {
     @State private var project: URL?
     /// The terminal picked here while the sheet asks for one.
     @State private var launchTerminal: String?
-    /// Where the session opens: the terminal picked here while the sheet
-    /// asks for one, else the daemon's.
+    /// Where the session opens: herdr while grouped there, else the terminal
+    /// picked here while the sheet asks for one, else the daemon's.
     private var destination: String {
-        let snapshot = model.managedSnapshot
-        if snapshot?.asksForTerminal == true,
-           let picked = snapshot?.terminalChoices.first(where: { $0.id == launchTerminal }) {
-            return picked.name
-        }
-        return snapshot.flatMap { ManagedSurface.sessionDestination($0.capabilities) } ?? model.managedText("terminal")
+        model.managedSnapshot?.launchDestination(picked: launchTerminal) ?? model.managedText("terminal")
     }
     private var selectedAccount: ManagedAccount? { model.managedSnapshot?.accounts.first { $0.id == accountID } }
     private var toolAvailable: Bool { selectedAccount.map { model.managedSnapshot?.canLaunch(tool: $0.tool) == true } ?? false }
@@ -679,22 +678,27 @@ struct ManagedLaunchSheet: View {
                         catalogue: $catalogueReads.catalogue, refreshCatalogue: refreshCatalogue,
                         supportsFolderSettings: supportsFolderSettings,
                         retry: { loadFolderSettings() }, reset: { loadFolderSettings(reset: true) })
-                }
-                HStack(spacing: GlassTokens.Space.s4) {
-                    Text(project?.path ?? model.managedText("home_folder"))
-                        .glassType(project == nil ? GlassTokens.TypeScale.label.weight(.regular) : GlassTokens.TypeScale.mono)
-                        .foregroundStyle(project == nil ? GlassColor.textTertiary : GlassColor.textPrimary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    if project != nil {
-                        Button(model.managedText("clear_folder")) { project = nil }
-                            .buttonStyle(GlassButtonStyle(.glass, small: true))
-                            .fixedSize()
+                    if ManagedSurface.showsSandboxSection(for: account.tool) {
+                        RedTeamSandboxSection(draft: $sandboxDraft)
                     }
-                    GlassFolderButton(model.managedText("pick_folder")) {
-                        if let path = FolderPanel.choose() { project = URL(fileURLWithPath: path, isDirectory: true) }
+                }
+                if selectedAccount.map({ !ManagedSurface.showsSandboxSection(for: $0.tool) }) ?? true {
+                    HStack(spacing: GlassTokens.Space.s4) {
+                        Text(project?.path ?? model.managedText("home_folder"))
+                            .glassType(project == nil ? GlassTokens.TypeScale.label.weight(.regular) : GlassTokens.TypeScale.mono)
+                            .foregroundStyle(project == nil ? GlassColor.textTertiary : GlassColor.textPrimary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        if project != nil {
+                            Button(model.managedText("clear_folder")) { project = nil }
+                                .buttonStyle(GlassButtonStyle(.glass, small: true))
+                                .fixedSize()
+                        }
+                        GlassFolderButton(model.managedText("pick_folder")) {
+                            if let path = FolderPanel.choose() { project = URL(fileURLWithPath: path, isDirectory: true) }
+                        }
                     }
                 }
                 // The first launch asks which terminal to open in.
@@ -711,10 +715,14 @@ struct ManagedLaunchSheet: View {
 
     private func launch() {
         guard toolAvailable, folderReady, !model.managedBusy, let snapshot = model.managedSnapshot, let account = snapshot.accounts.first(where: { $0.id == accountID }) else { return }
+        let sandbox: ManagedSandboxSettings? = ManagedSurface.showsSandboxSection(for: account.tool)
+            ? sandboxDraft.sandboxSettings()
+            : nil
         var params = ManagedSurface.launchParams(
             account: account, cwd: project?.path, requestID: UUID().uuidString,
             generation: snapshot.generations[account.tool] ?? 0,
-            model: folderDraft.model, collectTraces: folderDraft.collectTraces)
+            model: folderDraft.model, collectTraces: folderDraft.collectTraces,
+            sandbox: sandbox)
         if supportsFolderSettings {
             params = folderDraft.applying(to: params, daemonKeepsSavedModel: snapshot.capabilities.keepSavedModel == true,
                                           daemonReadsBackground: snapshot.capabilities.backgroundModel == true)
@@ -1058,8 +1066,11 @@ struct ManagedInstallLink: View {
     var includeToolName = true
     private var actionLabel: String { copy(labelKey).isEmpty ? copy("install") : copy(labelKey) }
     private var label: String { includeToolName ? actionLabel + " " + copy(tool.tool) : actionLabel }
+    /// Red Team installs inside the daemon, not in a terminal, so it gets
+    /// no terminal hint.
     private var terminalHint: String {
-        ManagedSurface.fillTerminal(
+        guard tool.tool != "red_team" else { return "" }
+        return ManagedSurface.fillTerminal(
             copy(labelKey == "update" ? "update_in_terminal" : "install_in_terminal"),
             terminal: model.managedSnapshot.flatMap { ManagedSurface.setupDestination($0.capabilities) }, fallback: copy("terminal"))
             .replacingOccurrences(of: "{tool}", with: copy(tool.tool))

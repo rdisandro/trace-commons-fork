@@ -220,14 +220,19 @@ public sealed class InsightsTests
     }
 
     [Fact]
-    public void FirstActivationDoesNotStartDaemonOrAskForRoots()
+    public void FirstActivationShowsHomeAndReachesFirstRunOnlyThroughTheStartupGate()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App", "MainWindow.xaml.cs.txt");
         string source = File.ReadAllText(path);
         int start = source.IndexOf("private void OnFirstActivated(", StringComparison.Ordinal);
         int end = source.IndexOf("private bool _contributionStartupAttempted", start, StringComparison.Ordinal);
         string activation = source[start..end];
-        Assert.Contains("ShowInsightsPane();", activation);
+        Assert.Contains("if (!ViewModel.HasSelectedPane) OpenTab(MonitorTab.Home);", activation);
+        Assert.DoesNotContain("ShowInsightsPaneAsync()", activation);
+        // First run opens on its own for a device never set up, but only by
+        // way of the contribution startup's gate: the activation itself never
+        // starts the daemon or asks for roots.
+        Assert.Contains("OpenFirstRunOnFirstLaunchAsync()", activation);
         Assert.DoesNotContain("InitializeAsync", activation);
         Assert.DoesNotContain("ShowSessionRootsAsync", activation);
         Assert.DoesNotContain("ContinueStartupAsync", activation);
@@ -242,19 +247,21 @@ public sealed class InsightsTests
         var path = Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App", "MainWindow.xaml.cs.txt");
         string source = File.ReadAllText(path);
         int start = source.IndexOf("private async Task<bool> StartContributionsAsync()", StringComparison.Ordinal);
-        int end = source.IndexOf("private async Task ContinueStartupAsync()", start, StringComparison.Ordinal);
-        string method = source[start..end];
-        int rootsCheck = method.IndexOf("if (ViewModel.NeedsSessionRoots)", StringComparison.Ordinal);
-        int rootsBranchEnd = method.IndexOf("return false;", rootsCheck, StringComparison.Ordinal);
-        string afterRootsBranch = method[rootsBranchEnd..];
-        // The session-roots-undeclared branch must remain unchanged: it
-        // shows the roots screen, not Queue.
-        Assert.DoesNotContain("ViewModel.ShowQueue()", method[..rootsBranchEnd]);
+        int body = source.IndexOf("private async Task<bool> RunContributionStartupAsync()", start, StringComparison.Ordinal);
+        int end = source.IndexOf("private async Task ContinueStartupAsync()", body, StringComparison.Ordinal);
+        string clicked = source[start..body];
+        string shared = source[body..end];
+        // The session-roots-undeclared branch shows the roots screen, not
+        // Queue, and the shared startup (also the automatic one at first
+        // launch) never navigates.
+        Assert.DoesNotContain("ViewModel.ShowQueue()", shared);
         // Any other start failure (for example "another instance may already
-        // be running") must navigate to Queue so ViewModel.StatusText, which
-        // is only rendered in the Queue pane's header chip, reaches the
-        // contributor regardless of which pane the click came from.
-        Assert.Contains("ViewModel.ShowQueue();", afterRootsBranch);
+        // be running") navigates to Queue from a click, so
+        // ViewModel.StatusText, which is only rendered in the Queue pane's
+        // header chip, reaches the contributor regardless of which pane the
+        // click came from; roots-undeclared does not.
+        Assert.Contains("!started && !ViewModel.NeedsSessionRoots", clicked);
+        Assert.Contains("ViewModel.ShowQueue();", clicked);
     }
 }
 
@@ -336,7 +343,7 @@ public sealed class InsightsAnalyticsTests
         Assert.Equal(0, service.Count("week_overview"));
         Assert.Equal(0, service.Count("patterns"));
         Assert.Equal(0, service.Count("session_drill"));
-        Assert.Equal(3, InsightsViewModel.AnalyzeTab);
+        Assert.Equal(4, InsightsViewModel.AnalyzeTab);
     }
 
     [Fact]
@@ -568,19 +575,52 @@ public sealed class InsightsAnalyticsTests
         Assert.False(Directory.Exists(store));
     }
 
+    // InsightsView.xaml binds each tab header to [analytics_tab_*] while the
+    // control is built, before ActivateAsync reads anything. The words must
+    // already be the core's then: the Mac reads the same table with
+    // tc_insights_copy_json and no store (TCInsights.swift:8), and Windows
+    // showed "analytics_tab_overview" when the lookup fell back to its key.
+    [Fact]
+    public void TheTabWordsAreTheCoresBeforeAnyRead()
+    {
+        var service = new Service();
+        using var model = new InsightsViewModel(service);
+        Assert.Equal("Overview", model["analytics_tab_overview"]);
+        Assert.Equal("Analyze", model["analytics_tab_analyze"]);
+        Assert.Equal("Insights", model.Title);
+        Assert.Empty(service.Calls);
+    }
+
+    // A word the table lacks is left empty, never drawn as its key.
+    [Fact]
+    public void AMissingWordIsEmptyNeverItsKey()
+    {
+        using var model = new InsightsViewModel(new Service());
+        Assert.Equal("", model["no_such_insights_word"]);
+    }
+
     [Fact]
     public void TheWindowShowsTheFourTabsAndNoSpendWithCoreWordsOnly()
     {
         string xaml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App", "Controls", "InsightsView.xaml.txt"));
         string code = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App", "Controls", "InsightsView.xaml.cs.txt"));
-        int overview = xaml.IndexOf("Header=\"{Binding [analytics_tab_overview]}\"", StringComparison.Ordinal);
-        int patterns = xaml.IndexOf("Header=\"{Binding [analytics_tab_patterns]}\"", StringComparison.Ordinal);
-        int sessions = xaml.IndexOf("Header=\"{Binding [analytics_tab_sessions]}\"", StringComparison.Ordinal);
-        int analyze = xaml.IndexOf("Header=\"{Binding [analytics_tab_analyze]}\"", StringComparison.Ordinal);
-        Assert.True(overview >= 0 && overview < patterns && patterns < sessions && sessions < analyze);
-        Assert.DoesNotContain("analytics_tab_spend", xaml);
+        // The tabs are InsightsTabBar's; the pages stay in the view.
+        string tabs = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "shell-source", "TraceCommons.App", "Controls", "InsightsTabBar.xaml.txt"));
+        Assert.Contains("<local:InsightsTabBar x:Name=\"TabBar\"", xaml);
+        int overview = tabs.IndexOf("Content=\"{Binding [analytics_tab_overview]}\"", StringComparison.Ordinal);
+        int patterns = tabs.IndexOf("Content=\"{Binding [analytics_tab_patterns]}\"", StringComparison.Ordinal);
+        int benchmarks = tabs.IndexOf("Content=\"{Binding [analytics_tab_benchmarks]}\"", StringComparison.Ordinal);
+        int sessions = tabs.IndexOf("Content=\"{Binding [analytics_tab_sessions]}\"", StringComparison.Ordinal);
+        int analyze = tabs.IndexOf("Content=\"{Binding [analytics_tab_analyze]}\"", StringComparison.Ordinal);
+        // The Mac's Overview, Breakdown, Benchmarks (InsightsView.swift:162), then this app's own two.
+        Assert.True(overview >= 0 && overview < patterns && patterns < benchmarks && benchmarks < sessions && sessions < analyze);
+        Assert.DoesNotContain("analytics_tab_spend", xaml + tabs);
         Assert.DoesNotContain("analytics_later", xaml);
-        Assert.DoesNotContain("ProgressRing", xaml);
+        // One spinner, Benchmarks' while it reads (InsightsBenchmarksTab.swift:270
+        // GlassSpinner): inside the third page, before the fourth.
+        int ring = xaml.IndexOf("ProgressRing", StringComparison.Ordinal);
+        Assert.True(ring > xaml.IndexOf("x:Name=\"Page2\"", StringComparison.Ordinal) && ring < xaml.IndexOf("x:Name=\"Page3\"", StringComparison.Ordinal));
+        Assert.Equal(ring, xaml.LastIndexOf("<ProgressRing", StringComparison.Ordinal) + 1);
         Assert.Contains("ViewModel.SelectTabAsync(", code);
     }
 }

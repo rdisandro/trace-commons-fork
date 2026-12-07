@@ -11,13 +11,21 @@ using TraceCommons.Interop;
 
 namespace TraceCommons.App.ViewModels;
 
-public sealed record SavedInsight(string Id, string Label);
+public sealed record SavedInsight(string Id, string Label)
+{
+    /// <summary>A list item is named by its ToString in UI Automation: the row's label, never the record's fields.</summary>
+    public override string ToString() => Label;
+}
 public sealed record EvidenceTarget(string SnapshotId, long Version);
 public sealed record OutcomeEvidenceRow(string Id, string SnapshotId, string Label, string Details, string UnlinkLabel);
 public sealed record ModelReferenceRow(string Label);
 public sealed record SummaryEvidenceLink(string Id, string Label);
 public sealed record SummaryRow(string Label, string Details, IReadOnlyList<SummaryEvidenceLink> Evidence);
-public sealed record EpisodeRow(string Id, string Label);
+public sealed record EpisodeRow(string Id, string Label)
+{
+    /// <summary>A list item is named by its ToString in UI Automation: the row's label.</summary>
+    public override string ToString() => Label;
+}
 public sealed record EpisodeMemberRow(string Id, string Label, string Details);
 public sealed record EpisodeTarget(string Id, ulong Revision, ulong MembershipRevision, long PresentationVersion);
 public sealed record CardEvidenceLink(string Id, string Label);
@@ -55,34 +63,229 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
     private bool _closed;
     private Task _active = Task.CompletedTask;
     private readonly Dictionary<string, string> _copy = new();
-    public InsightsViewModel(ILocalInsights? service = null)
+    /// <param name="benchmarks">
+    /// The Benchmarks tab's reader (<c>insights_benchmarks</c> through the
+    /// daemon), or the Mac's sample in a sample window; with none, the tab
+    /// says the figure is unknown, as the Mac's does with no daemon.
+    /// </param>
+    /// <param name="skills">
+    /// The Skills tab's model (<c>insights_skills</c> through the daemon);
+    /// with none, the tab says Skills are unavailable, as the Mac's does with
+    /// no daemon. The tab is shown only while <see cref="SetSkillsEnabled"/>
+    /// says the daemon's <c>insights_skills</c> flag is on.
+    /// </param>
+    /// <param name="weekReader">
+    /// Reads <c>insights_week</c> through the daemon for an ISO week (null is
+    /// the current one): Insights feed T, as the Mac's <c>InsightsModel</c>
+    /// reads it (InsightsModel.swift:57-80). With none, the saved feed only.
+    /// </param>
+    /// <param name="turnOffRecap">
+    /// The summary card's "Hide": the daemon's <c>insights_recap_card_enabled</c>
+    /// set off (InsightsView.swift:284-287). With none, the card has no Hide.
+    /// </param>
+    public InsightsViewModel(ILocalInsights? service = null, Func<Func<string, string>, InsightsBenchmarksModel>? benchmarks = null,
+        Func<Func<string, string?>, InsightsSkillsModel>? skills = null, Func<string?, Task<DaemonResponse>>? weekReader = null,
+        Func<Task>? turnOffRecap = null, SubscriptionUsageModel? subscriptions = null)
     {
+        Subscriptions = subscriptions ?? new SubscriptionUsageModel();
         _service = service ?? new LocalInsights();
+        _weekReader = weekReader;
+        _turnOffRecap = turnOffRecap;
+        Comparisons = new InsightsComparisonsModel(_service, () => (int)TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).TotalSeconds);
+        // The tab headers bind while the control is built, before any read:
+        // the core's table is there from the start, as on the Mac.
+        foreach (var pair in LocalInsights.CoreCopy()) _copy[pair.Key] = pair.Value;
         Func<string, string?> copy = key => _copy.TryGetValue(key, out var text) ? text : null;
         Overview = new InsightsOverviewViewModel(_service, copy);
         Patterns = new InsightsPatternsViewModel(_service, copy);
+        Overview.CounterWeekRequested = SelectCounterWeekAsync;
+        Patterns.CounterWeekRequested = SelectCounterWeekAsync;
         Sessions = new InsightsSessionsViewModel(_service, copy);
+        Func<string, string> word = key => _copy.TryGetValue(key, out var text) ? text : string.Empty;
+        Benchmarks = benchmarks?.Invoke(word) ?? new InsightsBenchmarksModel((Func<string, string, Task<DaemonResponse>>?)null, word);
+        Skills = skills?.Invoke(copy) ?? new InsightsSkillsModel(copy: copy);
     }
 
-    /// <summary>The tabs, in the macOS order. Spend is not a tab: the view shows it disabled with its Later chip.</summary>
-    public const int OverviewTab = 0, PatternsTab = 1, SessionsTab = 2, AnalyzeTab = 3;
+    /// <summary>
+    /// The tabs: the Mac's Overview, Breakdown and Benchmarks in its order
+    /// (InsightsView.swift:162 <c>shownTabs</c>), then Skills while the
+    /// daemon's <c>insights_skills</c> flag is on (:164-166), then this app's
+    /// Sessions and Analyze, which the Mac does not have (their place is the
+    /// owner's to decide; listed in the PR). These are ids, not positions:
+    /// <see cref="ShownTabs"/> gives the order on screen.
+    /// </summary>
+    public const int OverviewTab = 0, PatternsTab = 1, BenchmarksTab = 2, SessionsTab = 3, AnalyzeTab = 4, SkillsTab = 5;
+
+    /// <summary>The tabs on screen, in order (<c>enabledShownTabs(isSkillsEnabled:)</c>).</summary>
+    public static IReadOnlyList<int> ShownTabs(bool skillsEnabled) => skillsEnabled
+        ? new[] { OverviewTab, PatternsTab, BenchmarksTab, SkillsTab, SessionsTab, AnalyzeTab }
+        : new[] { OverviewTab, PatternsTab, BenchmarksTab, SessionsTab, AnalyzeTab };
+
+    public IReadOnlyList<int> Tabs => ShownTabs(SkillsEnabled);
+
+    /// <summary>The tab id at a position on screen; Overview when out of range.</summary>
+    public int TabAt(int position) => position >= 0 && position < Tabs.Count ? Tabs[position] : OverviewTab;
+
+    public bool SkillsEnabled { get; private set; }
+    public InsightsSkillsModel Skills { get; }
+
+    /// <summary>
+    /// Claude and Codex limits for the usage cards (<c>SubscriptionUsageModel</c>):
+    /// read while Overview is on screen and the window's clocks run, silently
+    /// on open (InsightsView.swift:281 <c>observe(readOnOpen: true)</c>).
+    /// </summary>
+    public SubscriptionUsageModel Subscriptions { get; }
+
+    private CancellationTokenSource? _subscriptionsObservation;
+
+    /// <summary>Whether the limits are being read now.</summary>
+    public bool SubscriptionsObserved => _subscriptionsObservation is not null;
+
+    private void StartSubscriptions()
+    {
+        if (_subscriptionsObservation is not null || !_clocksRunning || _closed) return;
+        var observation = new CancellationTokenSource();
+        _subscriptionsObservation = observation;
+        _ = Subscriptions.ObserveAsync(true, observation.Token);
+    }
+
+    private void StopSubscriptions()
+    {
+        _subscriptionsObservation?.Cancel();
+        _subscriptionsObservation = null;
+    }
+
+    /// <summary>Breakdown's drill-down view; a usage card's "By project" opens it on By project.</summary>
+    public InsightsDetailsWords.Dimension DetailsView { get; set; } = InsightsDetailsWords.Dimension.Folder;
+
+    /// <summary>A usage card's "By project": By project, on Breakdown (InsightsView.swift:277). Returns the tab to show.</summary>
+    public int ShowProjects()
+    {
+        DetailsView = InsightsDetailsWords.Dimension.Folder;
+        return PatternsTab;
+    }
+
+    private (string Value, string Detail)? _creditTile;
+
+    /// <summary>
+    /// Home's credit tile, the same figure and word as Home's (Kristi: Home
+    /// and Traces must agree); null hides it. The window sets it from Home's
+    /// own reads (InsightsView.swift:177-182).
+    /// </summary>
+    public (string Value, string Detail)? CreditTile
+    {
+        get => _creditTile;
+        set
+        {
+            if (_creditTile == value) return;
+            _creditTile = value;
+            Changed();
+        }
+    }
+
+    /// <summary>
+    /// A sample window's limits: the Mac's sample logins at this moment
+    /// (<c>InsightsSampleModels</c>, InsightsSample.swift:221-222), so no
+    /// window ever reads as expired; nothing reaches a daemon.
+    /// </summary>
+    public static Task<SubscriptionUsage> SampleSubscriptionsReader(bool refresh, bool interactive, string? provider, string? login) =>
+        Task.FromResult(InsightsSample.Subscriptions(DateTimeOffset.UtcNow));
+    private CancellationTokenSource? _skillsObservation;
+    private bool _clocksRunning = true;
+
+    /// <summary>The tab on screen, by id; -1 before the first.</summary>
+    public int ShownTab => _shownTab;
+
+    /// <summary>
+    /// Follows the daemon's flag. Turning it off stops Skills' reads at once
+    /// and moves a Skills selection to Overview, so turning it on again does
+    /// not open on Skills (InsightsView.swift:306-308).
+    /// </summary>
+    public Task SetSkillsEnabled(bool enabled)
+    {
+        if (_closed || SkillsEnabled == enabled) return Task.CompletedTask;
+        SkillsEnabled = enabled;
+        Changed();
+        if (!enabled && _shownTab == SkillsTab)
+        {
+            StopSkills();
+            Skills.InvalidateDetails();
+            _shownTab = OverviewTab;
+            return LoadTabAsync(OverviewTab);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The window's clocks: Skills polls only while they run, as the Mac's
+    /// <c>.task(id: scenePhase)</c> does only while the scene is active.
+    /// </summary>
+    public void SetClocksRunning(bool running)
+    {
+        if (_clocksRunning == running) return;
+        _clocksRunning = running;
+        if (!running)
+        {
+            StopSkills();
+            StopSubscriptions();
+        }
+        else if (_shownTab == SkillsTab && SkillsEnabled && !_closed) StartSkills();
+        else if (_shownTab == OverviewTab && !_closed) StartSubscriptions();
+    }
+
+    private void StartSkills()
+    {
+        StopSkills();
+        if (!_clocksRunning) return;
+        var observation = new CancellationTokenSource();
+        _skillsObservation = observation;
+        _ = Skills.ObserveAsync(observation.Token);
+    }
+
+    private void StopSkills()
+    {
+        _skillsObservation?.Cancel();
+        _skillsObservation = null;
+    }
+
     private int _shownTab = -1;
     private IReadOnlyList<AnalyticsChoice> _savedChoices = Array.Empty<AnalyticsChoice>();
     public InsightsOverviewViewModel Overview { get; }
     public InsightsPatternsViewModel Patterns { get; }
     public InsightsSessionsViewModel Sessions { get; }
+    public InsightsBenchmarksModel Benchmarks { get; }
 
     /// <summary>Show a tab and read its figures. Analyze reads nothing new.</summary>
     public Task SelectTabAsync(int tab)
     {
         if (_closed) return Task.CompletedTask;
+        // A Skills selection while the flag is off shows Overview (`visibleTab`).
+        if (tab == SkillsTab && !SkillsEnabled) tab = OverviewTab;
+        if (_shownTab == SkillsTab && tab != SkillsTab)
+        {
+            StopSkills();
+            Skills.InvalidateDetails();
+        }
+
         _shownTab = tab;
+        // The limits are read only while Overview is on screen (the Mac's
+        // task on its Overview case ends when another tab shows).
+        if (tab == OverviewTab) StartSubscriptions();
+        else StopSubscriptions();
+        if (tab == SkillsTab)
+        {
+            StartSkills();
+            return Task.CompletedTask;
+        }
+
         return LoadTabAsync(tab);
     }
 
     private Task LoadTabAsync(int tab) => tab switch {
         OverviewTab => Overview.LoadAsync(),
         PatternsTab => Patterns.LoadAsync(),
+        BenchmarksTab => Benchmarks.LoadAsync(),
         SessionsTab => Sessions.LoadAsync(),
         _ => Task.CompletedTask
     };
@@ -137,7 +340,7 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
         Outcomes[Math.Clamp(OutcomeIndex, 0, Outcomes.Length - 1)]);
     private void ResetAssessment() { CategoryIndex = 5; OutcomeIndex = 3; }
     public bool HasSavedSelection => CurrentId != null && Idle;
-    public string this[string key] => _copy.TryGetValue(key, out var text) ? text : key;
+    public string this[string key] => _copy.TryGetValue(key, out var text) ? text : "";
     public string Title => this["title"];
     public string Intro => this["intro"];
     public string SnapshotNotice => this["snapshot_notice"];
@@ -160,8 +363,116 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
                 _copy[pair.Name] = pair.Value.GetString() ?? pair.Name;
             await RefreshCoreAsync(token);
         });
+        await LoadWeekAsync();
     }
     public Task RefreshAsync() => Run(RefreshCoreAsync);
+
+    // ---- Feed T (W20-D1) ---------------------------------------------------
+
+    private readonly Func<string?, Task<DaemonResponse>>? _weekReader;
+    private long _weekGeneration;
+
+    /// <summary>The sample window's reader: the Mac's sample week, whatever week is asked (InsightsSample.swift:105-140).</summary>
+    public static Task<DaemonResponse> SampleWeekReader(string? isoWeek) =>
+        Task.FromResult(DaemonResponse.Parse("{\"id\":0,\"result\":" + InsightsSample.Week.GetRawText() + "}"));
+
+    /// <summary>Whether the week on screen is the daemon's (feed T); the saved week (feed S) otherwise. Never both.</summary>
+    public bool CounterFeed => CounterWeek is not null;
+
+    /// <summary>The daemon's week, held only while it is the feed shown.</summary>
+    public InsightsCounterWeek? CounterWeek { get; private set; }
+
+    /// <summary>
+    /// The core's "can't count watched folders" line when feed T is on but
+    /// could not be read; empty when it is off or the daemon predates it
+    /// (<c>counterPassNoticeKey</c>, InsightsModel.swift:30-33, :77-80).
+    /// </summary>
+    public string CounterNotice { get; private set; } = "";
+
+    /// <summary>
+    /// Ask the daemon for one week of feed T (null is the current week). It is
+    /// shown only when it is on and readable; otherwise the saved week, with a
+    /// notice only when it is on but unreadable. A later failure drops an
+    /// earlier feed T week whole (<c>InsightsModel.loadWeek</c>, InsightsModel.swift:57-76).
+    /// </summary>
+    public async Task LoadWeekAsync(string? isoWeek = null)
+    {
+        if (_closed) return;
+        long generation = ++_weekGeneration;
+        if (_weekReader is null)
+        {
+            ShowWeek(null, notice: false);
+            return;
+        }
+
+        DaemonResponse? response = null;
+        try { response = await _weekReader(isoWeek); }
+        catch (Exception) { }
+        if (_closed || generation != _weekGeneration) return;
+
+        InsightsCounterWeek? week = response?.Result is JsonElement result && !response.IsError ? InsightsCounterWeek.Parse(result) : null;
+        if (week is { ShowsCounterPass: true })
+        {
+            ShowWeek(week, notice: false);
+        }
+        else if (week is not null)
+        {
+            ShowWeek(null, notice: week.Enabled);
+        }
+        else
+        {
+            // An older daemon that does not serve the method says nothing.
+            ShowWeek(null, notice: response?.Error?.Code != "unknown_method");
+        }
+    }
+
+    /// <summary>
+    /// Put the week on both tabs: the daemon's, or the saved one again; its
+    /// weekly figures go to the core for the summary card, and the saved
+    /// week takes the card away (<c>showCounterWeek</c>, InsightsView.swift:384-389).
+    /// </summary>
+    private void ShowWeek(InsightsCounterWeek? week, bool notice)
+    {
+        CounterWeek = week;
+        CounterNotice = notice ? this["insights_feed_counter_pass_unavailable"] : "";
+        Overview.ShowCounter(week?.Overview, week?.Sessions, CounterNotice);
+        Patterns.ShowCounter(week?.Patterns);
+        _ = Comparisons.LoadAsync(week?.History, week?.WeekStart, week?.RecapCardEnabled ?? false);
+        Changed();
+    }
+
+    private readonly Func<Task>? _turnOffRecap;
+
+    /// <summary>The weekly summary card (feed T only).</summary>
+    public InsightsComparisonsModel Comparisons { get; }
+
+    /// <summary>Whether the card offers Hide: only with a daemon to tell.</summary>
+    public bool CanHideRecap => _turnOffRecap is not null;
+
+    /// <summary>"View week": the card is not shown again, and its closed week goes on screen (InsightsView.swift:283).</summary>
+    public async Task OpenRecapAsync()
+    {
+        if (Comparisons.OpenRecap() is { } week)
+        {
+            await SelectCounterWeekAsync(week);
+        }
+    }
+
+    /// <summary>"Hide": the daemon turns the card off, then the week is read again (InsightsView.swift:284-287).</summary>
+    public async Task HideRecapAsync()
+    {
+        if (_turnOffRecap is null || _closed) return;
+        try { await _turnOffRecap(); }
+        catch (Exception) { }
+        await LoadWeekAsync();
+    }
+
+    /// <summary>
+    /// The week picker under feed T asks the daemon for that ISO week; under
+    /// the saved feed each tab reads the store (<c>selectWeek</c>, InsightsView.swift:371-378).
+    /// </summary>
+    private Task SelectCounterWeekAsync(string weekStart) =>
+        InsightsCounterWeek.IsoWeekOf(weekStart) is { } iso ? LoadWeekAsync(iso) : Task.CompletedTask;
     private async Task RefreshCoreAsync(CancellationToken token)
     {
         ClearQuestionCards();
@@ -830,6 +1141,10 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
     public void Cancel()
     {
         if (_closed) return;
+        // Leaving Insights stops Skills' reads (the Mac's task ends with the view).
+        if (_skillsObservation is not null) Skills.InvalidateDetails();
+        StopSkills();
+        StopSubscriptions();
         MutationNotice = "";
         ++_selectionVersion;
         ++_episodePresentationVersion;
@@ -843,6 +1158,8 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_closed) return;
         _closed = true;
+        StopSkills();
+        StopSubscriptions();
         MutationNotice = "";
         ++_selectionVersion;
         ++_episodePresentationVersion;
@@ -855,7 +1172,11 @@ public sealed class InsightsViewModel : INotifyPropertyChanged, IDisposable
     }
 }
 
-public sealed record AnalyticsChoice(string Value, string Label);
+public sealed record AnalyticsChoice(string Value, string Label)
+{
+    /// <summary>A list item is named by its ToString in UI Automation: the choice's label.</summary>
+    public override string ToString() => Label;
+}
 /// <summary>A plain bar: its length in pixels, or a gap (no bar, never a zero bar) when the figure is unknown.</summary>
 public sealed record AnalyticsBar(string Label, double Length, string Figure, bool Gap);
 public sealed record AnalyticsFigureLine(string Figure, string Line, string Change);
@@ -929,6 +1250,31 @@ public abstract class AnalyticsTabViewModel : INotifyPropertyChanged
 
     protected void DropDetail() { ++_detail.Generation; _detail.Pending?.Cancel(); _detail.Pending = null; }
 
+    /// <summary>Drop a store read in flight, so a late answer never replaces the daemon's week.</summary>
+    protected void DropRead()
+    {
+        ++_read.Generation;
+        _read.Pending?.Cancel();
+        _read.Pending = null;
+        DropDetail();
+        Busy = false;
+        Failed = false;
+        Empty = false;
+    }
+
+    /// <summary>The daemon's week as the core's own response, so one reader draws either feed.</summary>
+    protected static JsonElement Response(string type, string field, JsonElement body)
+    {
+        using JsonDocument document = JsonDocument.Parse("{\"type\":\"" + type + "\",\"" + field + "\":" + body.GetRawText() + "}");
+        return document.RootElement.Clone();
+    }
+
+    /// <summary>
+    /// Under feed T the week picker asks the daemon (set by the window's model);
+    /// null leaves every week to the store.
+    /// </summary>
+    public Func<string, Task>? CounterWeekRequested { get; set; }
+
     private async Task RunAsync(Flight flight, object operation, Action<JsonElement> present, Action fail)
     {
         if (_closed) return;
@@ -971,6 +1317,31 @@ public sealed class InsightsOverviewViewModel : AnalyticsTabViewModel
 {
     private string? _requestedWeek;
     private string? _shownWeek;
+    // Feed T: the daemon's week and its counted sessions. While set it is the
+    // only week shown; the saved week is never mixed in (InsightsModel.swift:142-171).
+    private JsonElement? _counter;
+    private IReadOnlyList<InsightsCounterSession>? _counterSessions;
+    private string _notice = "";
+
+    /// <summary>
+    /// Show the daemon's week and its counted sessions, or null to go back to
+    /// the saved week (<c>showCounter</c>), with the feed notice, if any.
+    /// </summary>
+    public void ShowCounter(JsonElement? week, IReadOnlyList<InsightsCounterSession>? sessions, string notice)
+    {
+        _counter = week;
+        _counterSessions = week is null ? null : sessions;
+        _notice = notice;
+        if (week is { } shown)
+        {
+            DropRead();
+            Present(Response("week_overview", "overview", shown));
+        }
+        else if (_shownWeek is not null || Failed)
+        {
+            _ = LoadAsync();
+        }
+    }
     public InsightsOverviewViewModel(ILocalInsights service, Func<string, string?> copy) : base(service, copy) { }
     public ObservableCollection<AnalyticsChoice> Weeks { get; } = new();
     public int SelectedWeekIndex { get; private set; } = -1;
@@ -1001,11 +1372,21 @@ public sealed class InsightsOverviewViewModel : AnalyticsTabViewModel
     public ObservableCollection<string> InputsSources { get; } = new();
     public ObservableCollection<AnalyticsTableRow> Inputs { get; } = new();
 
-    public Task LoadAsync() => ReadAsync(new { type = "week_overview", week_start = _requestedWeek, tz = Offset }, Present, Clear);
+    public Task LoadAsync()
+    {
+        if (_counter is { } counter)
+        {
+            Present(Response("week_overview", "overview", counter));
+            return Task.CompletedTask;
+        }
+
+        return ReadAsync(new { type = "week_overview", week_start = _requestedWeek, tz = Offset }, Present, Clear);
+    }
 
     public Task SelectWeekAsync(int index)
     {
         if (index < 0 || index >= Weeks.Count) return Task.CompletedTask;
+        if (_counter is not null && CounterWeekRequested is { } ask) return ask(Weeks[index].Value);
         _requestedWeek = Weeks[index].Value;
         return LoadAsync();
     }
@@ -1017,6 +1398,7 @@ public sealed class InsightsOverviewViewModel : AnalyticsTabViewModel
         var weeks = InsightsAnalyticsWords.WeekChoices(week.Weeks, week.WeekStart)
             .Select(start => new AnalyticsChoice(start, InsightsAnalyticsWords.WeekRange(start))).ToArray();
         var notes = new List<string>();
+        if (_notice.Length > 0) notes.Add(_notice);
         if (InsightsAnalyticsWords.CoverageInfo(copy, week.Coverage) is { } coverageInfo) notes.Add(coverageInfo);
         if (week.UndatedSessions > 0)
             notes.Add(InsightsAnalyticsWords.Fill(Text("analytics_coverage_undated"), ("d", Figure(week.UndatedSessions))));
@@ -1028,7 +1410,7 @@ public sealed class InsightsOverviewViewModel : AnalyticsTabViewModel
         // A bar, not a ring (owner decision D1, open). No share: an empty bar and the dash.
         var cache = week.Sources.Select(source => new AnalyticsShareLine(
             source.CacheShare is { } share ? BarLength * Math.Min(share.Permille, 1000) / 1000 : 0,
-            InsightsAnalyticsWords.CacheShareLine(copy, source), InsightsAnalyticsWords.Change(copy, source))).ToArray();
+            InsightsAnalyticsWords.CacheShareLine(copy, source), InsightsAnalyticsWords.BestWeek(copy, source))).ToArray();
         var largest = week.Sources.Select(source => InsightsAnalyticsWords.LargestLine(copy, source))
             .OfType<string>().ToArray();
         string[] series = { "analytics_series_uncached", "analytics_series_cache_read", "analytics_series_cache_write", "analytics_series_output" };
@@ -1103,10 +1485,29 @@ public sealed class InsightsOverviewViewModel : AnalyticsTabViewModel
     public Task ToggleInputsAsync(string card)
     {
         if (_shownWeek is not { } week) return Task.CompletedTask;
+        // Under feed T only the Sessions figure breaks down, into the daemon's
+        // counted sessions: the store's card_inputs would put saved figures
+        // under the daemon's (the Mac reads none, InsightsModel.swift:151-155).
+        if (_counter is not null && card != "sessions") return Task.CompletedTask;
         DropDetail();
         if (OpenCard == card) { CloseInputs(); Changed(); return Task.CompletedTask; }
         CloseInputs();
         OpenCard = card;
+        if (card == "sessions" && _counterSessions is { } counted)
+        {
+            // Feed T's breakdown is the daemon's counted sessions, not the
+            // core's: they carry no reference the core could look up
+            // (InsightsModel.swift:151-155, InsightsCounterSessionsView).
+            var copy = Copy;
+            InputsTitle = Text("analytics_drill_title");
+            InputsHeader = TableHeader();
+            Replace(Inputs, counted.Select(row => new AnalyticsTableRow(
+                InsightsCounterWeek.Title(row, copy) + "\n" + InsightsAnalyticsWords.Harness(copy, row.Source),
+                Figure(row.Tokens), InsightsAnalyticsWords.State(copy, row.State), InsightsAnalyticsWords.Reasons(copy, row.Reasons))));
+            Changed();
+            return Task.CompletedTask;
+        }
+
         Changed();
         return ReadDetailAsync(new { type = "card_inputs", card, week_start = week, tz = Offset }, response =>
         {
@@ -1135,6 +1536,22 @@ public sealed class InsightsPatternsViewModel : AnalyticsTabViewModel
 {
     private string? _requestedWeek;
     private string? _shownWeek;
+    private JsonElement? _counter;
+
+    /// <summary>Show the daemon's Patterns, or null to go back to the saved week (<c>showCounter</c>).</summary>
+    public void ShowCounter(JsonElement? week)
+    {
+        _counter = week;
+        if (week is { } shown)
+        {
+            DropRead();
+            Present(Response("patterns", "patterns", shown));
+        }
+        else if (_shownWeek is not null || Failed)
+        {
+            _ = LoadAsync();
+        }
+    }
     public InsightsPatternsViewModel(ILocalInsights service, Func<string, string?> copy) : base(service, copy) { }
     public ObservableCollection<AnalyticsChoice> Weeks { get; } = new();
     public int SelectedWeekIndex { get; private set; } = -1;
@@ -1153,11 +1570,21 @@ public sealed class InsightsPatternsViewModel : AnalyticsTabViewModel
     /// <summary>File | Reads | After context shrank | Tokens; <c>null</c> when no file was read again.</summary>
     public AnalyticsRereadView? RereadHeader { get; private set; }
 
-    public Task LoadAsync() => ReadAsync(new { type = "patterns", week_start = _requestedWeek, tz = Offset }, Present, Clear);
+    public Task LoadAsync()
+    {
+        if (_counter is { } counter)
+        {
+            Present(Response("patterns", "patterns", counter));
+            return Task.CompletedTask;
+        }
+
+        return ReadAsync(new { type = "patterns", week_start = _requestedWeek, tz = Offset }, Present, Clear);
+    }
 
     public Task SelectWeekAsync(int index)
     {
         if (index < 0 || index >= Weeks.Count) return Task.CompletedTask;
+        if (_counter is not null && CounterWeekRequested is { } ask) return ask(Weeks[index].Value);
         _requestedWeek = Weeks[index].Value;
         return LoadAsync();
     }

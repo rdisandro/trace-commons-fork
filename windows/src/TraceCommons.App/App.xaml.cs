@@ -20,6 +20,8 @@ public partial class App : Application
 
     public App()
     {
+        // Before InitializeComponent, so a failure in App.xaml itself is logged.
+        CrashGuard.Install(this);
         InitializeComponent();
     }
 
@@ -39,8 +41,13 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         // Packaged installs use manifest registration; this helper only
-        // registers the scheme for unpackaged installs.
-        UrlSchemeRegistration.EnsureRegistered();
+        // registers the scheme for unpackaged installs. A recorded-sample
+        // launch never points the scheme at itself.
+        if (!Program.IsSampleLaunch)
+        {
+            UrlSchemeRegistration.EnsureRegistered();
+            RunAtLogin.Refresh();
+        }
 
         var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
         string? protocolUri = activation.Kind == ExtendedActivationKind.Protocol
@@ -62,6 +69,21 @@ public partial class App : Application
             };
             window.DispatcherQueue.TryEnqueue(() => window.ReceiveActivation(invite));
         });
-        _window.Activate();
+        bool login = AutostartCommand.IsLoginLaunch(Environment.GetCommandLineArgs(), activation.Kind == ExtendedActivationKind.StartupTask);
+        if (PendingInvite is not null)
+        {
+            // An invite opens Connect, which is the Monitor's: no hold.
+            _window.Activate();
+        }
+        else if (AutostartCommand.OpensWindow(login, window.TrayPresent, hasInvite: false))
+        {
+            // A launch the person started: no window until the core and the
+            // flags have said, then Chat or the Monitor (owner, 2026-12-06).
+            _ = Observed.Run(window.OpenAtLaunchAsync(), "launch-open");
+        }
+        else
+        {
+            _ = Observed.Run(window.StartInTrayAsync(), "tray-start");
+        }
     }
 }

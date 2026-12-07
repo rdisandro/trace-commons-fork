@@ -93,7 +93,6 @@ public static class DaemonProtocol
         public const string ListProjects = "list_projects";
         public const string SetProjectMode = "set_project_mode";
         public const string ListAudit = "list_audit";
-        public const string AcknowledgeNearAiNotice = "acknowledge_near_ai_notice";
 
         /// <summary>
         /// Records that the void notices with these ids were shown. Takes
@@ -186,6 +185,16 @@ public static class DaemonProtocol
         /// </remarks>
         public const string HarnessCommit = "harness_commit";
 
+        /// <summary>
+        /// Inspects Hermes discovery, routing state, profiles, and NEAR AI plugin status.
+        /// </summary>
+        public const string HermesStatus = "hermes_status";
+
+        /// <summary>
+        /// Installs the bundled NEAR AI Hermes plugin, skill, and optional SOUL.md starter.
+        /// </summary>
+        public const string HermesInstallPlugin = "hermes_install_plugin";
+
         // The NEAR AI credential. Four methods, all four already in the
         // daemon's pinned METHODS array, so naming them here adds nothing to
         // the protocol -- the gap was that no shell asked.
@@ -269,6 +278,13 @@ public static class DaemonProtocol
         public const string RefreshHistory = "refresh_history";
         public const string QueueOutcomeCounts = "queue_outcome_counts";
 
+        // W21: an opened History record's detail and its public run
+        // (DaemonClient.swift:305-345). All three are in the daemon's
+        // METHODS array (ipc.rs:457, :522, :550).
+        public const string HistoryDetail = "history_detail";
+        public const string PublishPublicRun = "publish_public_run";
+        public const string UnpublishPublicRun = "unpublish_public_run";
+
         /// <summary>
         /// Withdraws one submission and reports the tier the server applied.
         ///
@@ -324,6 +340,18 @@ public static class DaemonProtocol
         /// <c>dropped: false</c> is a no-op, not an error.
         /// </summary>
         public const string PreviewCancel = "preview_cancel";
+
+        // Gateway Chat (crates/trace-commons-contributor/src/daemon/chat/mod.rs:61-71,
+        // CHAT_METHODS). Chat.ChatMethods holds the same names as one list.
+        public const string ChatListModels = Chat.ChatMethods.ListModels;
+        public const string ChatListThreads = Chat.ChatMethods.ListThreads;
+        public const string ChatGetThread = Chat.ChatMethods.GetThread;
+        public const string ChatCreateThread = Chat.ChatMethods.CreateThread;
+        public const string ChatUpdateThread = Chat.ChatMethods.UpdateThread;
+        public const string ChatSendMessage = Chat.ChatMethods.SendMessage;
+        public const string ChatCancelStream = Chat.ChatMethods.CancelStream;
+        public const string ChatDeleteThread = Chat.ChatMethods.DeleteThread;
+        public const string ChatGetReceipt = Chat.ChatMethods.GetReceipt;
     }
 
     public static class Events
@@ -332,7 +360,19 @@ public static class DaemonProtocol
         public const string QueueChanged = "queue_changed";
         public const string StatusChanged = "status_changed";
         public const string DigestDue = "digest_due";
+
+        /// <summary>
+        /// A re-engagement notification is due (opt-in: delivered only to a
+        /// subscriber that declared it, <c>tc_subscribe_with_accepts</c>).
+        /// </summary>
+        public const string ReengageDue = "reengage_due";
         public const string ResyncRequired = "resync_required";
+
+        /// <summary>
+        /// The daemon's feature flags changed. Opt-in: sent only to a
+        /// subscriber that declares it (<c>OPT_IN_EVENTS</c>, ipc.rs:745).
+        /// </summary>
+        public const string FeatureFlagsChanged = "feature_flags_changed";
 
         /// <summary>
         /// A scheduled preview finished and was delivered. Carries the same
@@ -350,6 +390,14 @@ public static class DaemonProtocol
         /// not an incremental update.
         /// </summary>
         public const string Lagged = "lagged";
+
+        // Gateway Chat's opt-in events, declared through tc_subscribe_with_accepts
+        // only while chat_main_experience is on (DaemonDataClient.swift:524-531).
+        public const string ChatStreamDelta = Chat.ChatMethods.StreamDelta;
+        public const string ChatStreamDone = Chat.ChatMethods.StreamDone;
+        public const string ChatStreamError = Chat.ChatMethods.StreamError;
+        public const string ChatReceiptUpdated = Chat.ChatMethods.ReceiptUpdated;
+        public const string ChatThreadsChanged = Chat.ChatMethods.ThreadsChanged;
     }
 
     internal static readonly JsonSerializerOptions SerializerOptions = new()
@@ -695,8 +743,23 @@ public sealed class DaemonStatus
     [JsonPropertyName("tenant_id")]
     public string? TenantId { get; set; }
 
+    /// <summary>
+    /// The account the daemon's account-scoped answers belong to: an opaque
+    /// hash (<c>status.account_scope</c>), null until one is settled. Compared,
+    /// never shown (AppModel.swift <c>settleAutomaticGrantOwner</c>); a change
+    /// is an account boundary (<see cref="AccountGeneration"/>).
+    /// </summary>
+    [JsonPropertyName("account_scope")]
+    public string? AccountScope { get; set; }
+
     [JsonPropertyName("logged_in")]
     public bool LoggedIn { get; set; }
+
+    [JsonPropertyName("account_signed_in")]
+    public bool? AccountSignedIn { get; set; }
+
+    [JsonPropertyName("account_login")]
+    public string? AccountLogin { get; set; }
 
     /// <summary>CLI setup completion for the current enrollment; absent on older daemons.</summary>
     [JsonPropertyName("setup_complete")]
@@ -782,6 +845,16 @@ public sealed class DaemonStatus
     /// </summary>
     [JsonPropertyName("automatic_contribution_held")]
     public JsonElement? AutomaticContributionHeld { get; set; }
+
+    /// <summary>
+    /// The core's re-engagement nudge, kept as the daemon sent it. The tray
+    /// reads only its <c>mark</c> and <c>mark_text</c>
+    /// (<see cref="TraceCommons.Interop.Shell.TrayStrip.FromStatus"/>): the
+    /// core lights the mark after its own mute, cooldowns and news window.
+    /// Null from a daemon older than the field, which lights nothing.
+    /// </summary>
+    [JsonPropertyName("nudge")]
+    public JsonElement? Nudge { get; set; }
 
     /// <summary>
     /// Whether there is nothing to report.

@@ -173,7 +173,9 @@ pub fn monitor_failure_line(label: &str) -> Option<&'static str> {
         crate::daemon::preview::REASON_WITNESS_REVIEW_REQUIRED => Some(MONITOR_NEEDS_PRIVACY_CHECK),
         crate::daemon::preview::REASON_PREVIEW_TIMED_OUT
         | "witness_timeout"
-        | "witness_unreachable" => Some(MONITOR_PRIVACY_CHECK_NO_ANSWER),
+        | "witness_unreachable"
+        | "witness_classifier_unavailable"
+        | "witness_redaction_failed" => Some(MONITOR_PRIVACY_CHECK_NO_ANSWER),
         _ => None,
     }
 }
@@ -345,6 +347,9 @@ pub struct MonitorTreeCopy {
     /// show: the folders, their Submit, and their Automatic switch (owner,
     /// 2026-10-30, Proposal A). DRAFT, NEEDS APPROVAL.
     pub column_folders: &'static str,
+    /// `column_folders` on every computer but a Mac. Approved by the owner
+    /// 2026-11-18.
+    pub column_folders_computer: &'static str,
     pub column_submit: &'static str,
     pub column_automatic: &'static str,
     /// The session row menu's one item, and its confirmation.
@@ -646,6 +651,8 @@ pub fn monitor_traces_copy() -> MonitorTracesCopy {
             automatic_count: "Every folder sends on its own, except folders set to Ask or Never. \
                 {count} of {total} folders automatic.",
             column_folders: "Folders on this Mac",
+            // Approved by the owner 2026-11-18.
+            column_folders_computer: "Folders on this computer",
             column_submit: "Submit",
             column_automatic: "Auto",
             dismiss_session: "Dismiss trace",
@@ -905,6 +912,10 @@ pub struct MonitorScreensCopy {
     /// with the ellipsis of a command that opens a window. Approved by the
     /// owner on 2026-10-29.
     pub check_for_updates: &'static str,
+    /// The app menu's About item, which opens the app's own About window
+    /// with a Copy button for the version (owner, 2026-11-09). The macOS
+    /// convention, "About" and the app's name. DRAFT, NEEDS APPROVAL.
+    pub about_app: &'static str,
     /// Opens the folders' rules.
     pub manage_rules: &'static str,
     /// Opens Settings.
@@ -1184,6 +1195,9 @@ pub struct MonitorFlowMapCopy {
     /// The legend's item for the lock on each coin: a tool's memory files
     /// are never collected. DRAFT, NEEDS APPROVAL.
     pub legend_memory: &'static str,
+    /// `legend_memory` on every computer but a Mac. Approved by the owner
+    /// 2026-11-17.
+    pub legend_memory_computer: &'static str,
     /// The trace's card, at the foot of the Traces map and at the top of
     /// the Traces tab, while a trace is contributed or kept and after one
     /// is dismissed (owner, 2026-10-19): what is happening to it, the
@@ -1195,11 +1209,17 @@ pub struct MonitorFlowMapCopy {
     pub transfer_dismissed: &'static str,
     pub transfer_trace: &'static str,
     pub memory_stays: &'static str,
+    /// `memory_stays` on every computer but a Mac. Approved by the owner
+    /// 2026-11-17.
+    pub memory_stays_computer: &'static str,
     pub transfer_contribute_note: &'static str,
     /// The contribute note on a batch card for traces from several tools:
     /// it names no one tool (owner, 2026-10-20).
     pub transfer_contribute_note_mixed: &'static str,
     pub transfer_keep_note: &'static str,
+    /// `transfer_keep_note` on every computer but a Mac. Approved by the
+    /// owner 2026-11-17.
+    pub transfer_keep_note_computer: &'static str,
     pub transfer_dismiss_note: &'static str,
     /// A batch card's count, when one submit sends several traces at once
     /// (owner, 2026-10-19: one card for the batch, not a stack of them).
@@ -1218,6 +1238,10 @@ pub struct MonitorFlowMapCopy {
     pub collected: &'static str,
     pub kept_here_one: &'static str,
     pub kept_here: &'static str,
+    /// `kept_here_one` and `kept_here` on every computer but a Mac.
+    /// Approved by the owner 2026-11-17.
+    pub kept_here_one_computer: &'static str,
+    pub kept_here_computer: &'static str,
     /// The Traces map's style switch in Settings, General (owner,
     /// 2026-10-19): on, a contribution flies by rocket from a launch pad
     /// to a space station; off, this Mac is a laptop and the library an
@@ -1253,6 +1277,9 @@ pub struct MonitorSettingsNavCopy {
     /// macOS's section for NEAR AI credit payouts. Owner-approved 2026-11-04
     /// (D2).
     pub payouts: &'static str,
+    /// macOS's General: the appearance, the edge rail, the Traces map's
+    /// style and Home's promotions (`SettingsWords.general`).
+    pub general: &'static str,
     pub startup: &'static str,
     pub watching: &'static str,
     /// Approved 2026-10-08 (button rule).
@@ -1476,6 +1503,20 @@ pub struct MonitorHomeHistoryCopy {
     pub promotions_title: &'static str,
     pub promotions_toggle: &'static str,
     pub promotions_caption: &'static str,
+    /// Settings' switch for the Dock and menu-bar icon credit-arrival
+    /// animation (on by default; off disables both icon animations).
+    pub credit_icon_animation_title: &'static str,
+    pub credit_icon_animation_toggle: &'static str,
+    pub credit_icon_animation_caption: &'static str,
+    /// The Linux app's words for the same switch, naming the taskbar and
+    /// tray where the Mac names the Dock and menu bar. The Linux card shows
+    /// these in place of the Mac's toggle and caption. The Linux app reads
+    /// them from this struct; they stay out of the JSON the Mac decodes,
+    /// which carries exactly the fields that shell reads.
+    #[serde(skip_serializing)]
+    pub credit_icon_animation_toggle_linux: &'static str,
+    #[serde(skip_serializing)]
+    pub credit_icon_animation_caption_linux: &'static str,
     /// The contribution list card's eyebrow and heading.
     pub submissions: &'static str,
     pub contribution_history: &'static str,
@@ -1569,6 +1610,7 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
         flagged: SECOND_LOOK_HEADING,
         open_app: concat!("Open ", crate::app_name!()),
         check_for_updates: "Check for Updates\u{2026}",
+        about_app: concat!("About ", crate::app_name!()),
         manage_rules: "Manage rules…",
         // #1146 tray word (`tray.rs`), with the ellipsis of a command that
         // opens a window; the modal it opens is titled bare "Settings".
@@ -1750,15 +1792,18 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
             tools_heading: "Tools",
             coin_waiting: "{count} waiting",
             legend_memory: "Memory stays on this Mac",
+            legend_memory_computer: "Memory stays on this computer",
             transfer_contributing: "Contributing",
             transfer_keeping: "Keeping",
             transfer_dismissed: "Dismissed",
             transfer_trace: "Trace",
             memory_stays: "Memory files stay on this Mac.",
+            memory_stays_computer: "Memory files stay on this computer.",
             transfer_contribute_note: "What {tool} read from its memory is part of the trace, \
                 and is scrubbed with it before it leaves.",
             transfer_contribute_note_mixed: "Each tool's memory is scrubbed before it's sent.",
             transfer_keep_note: "The trace stays on this Mac with its memory. Nothing is sent.",
+            transfer_keep_note_computer: "The trace stays on this computer with its memory. Nothing is sent.",
             transfer_dismiss_note: "Removed from the traces waiting for you. Nothing was sent.",
             transfer_traces: "{count} traces",
             memory_claude_code: "CLAUDE.md, memory/",
@@ -1769,6 +1814,8 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
             collected: "Collected {count} of {total}",
             kept_here_one: "Kept on this Mac",
             kept_here: "{count} kept on this Mac",
+            kept_here_one_computer: "Kept on this computer",
+            kept_here_computer: "{count} kept on this computer",
             style_title: "Traces map",
             style_toggle: "Rocket mode",
             // Approved by the owner 2026-11-04 (Settings copy pass 2, P231).
@@ -1818,6 +1865,11 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
             promotions_toggle: "Show promotions",
             // Approved by the owner 2026-11-04 (Settings copy pass 2, P232).
             promotions_caption: "News from NEAR AI, such as a new model.",
+            credit_icon_animation_title: "Credit arrivals",
+            credit_icon_animation_toggle: "Animate Dock and menu bar icons",
+            credit_icon_animation_caption: "Burst gold coins on the Dock and menu bar icons when credits arrive.",
+            credit_icon_animation_toggle_linux: CREDIT_ICON_ANIMATION_TOGGLE_TASKBAR,
+            credit_icon_animation_caption_linux: CREDIT_ICON_ANIMATION_CAPTION_TASKBAR,
             submissions: "Submissions",
             contribution_history: "Contribution history",
             reading_history: "Reading local history\u{2026}",
@@ -1846,6 +1898,7 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
             connection: "Connection",
             account: "Account",
             payouts: "Payouts",
+            general: "General",
             startup: "Startup & notifications",
             watching: "Watching",
             uses: "Data uses",
@@ -1896,6 +1949,42 @@ pub fn monitor_screens_copy() -> MonitorScreensCopy {
     }
 }
 
+/// The credit-arrival switch's words for a taskbar and tray, shared by the
+/// Linux keys (`credit_icon_animation_toggle_linux`) and the Windows table
+/// (owner-approved 2026-11-19, "Same as Linux"), so the two cannot drift.
+const CREDIT_ICON_ANIMATION_TOGGLE_TASKBAR: &str = "Animate taskbar and tray icons";
+const CREDIT_ICON_ANIMATION_CAPTION_TASKBAR: &str =
+    "Burst gold coins on the tray icon and flag the taskbar when credits arrive.";
+
+/// The Windows app's words where it cannot say what the Mac says: Settings'
+/// credit-arrival switch names the taskbar and tray, where the Mac names the
+/// Dock and menu bar; and the Look inside window's title, a window there and
+/// a sheet on the Mac. A table of its own, so the Mac's monitor export keeps
+/// exactly the fields that shell decodes, as the Linux words do
+/// (`credit_icon_animation_toggle_linux`).
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct WindowsWordsCopy {
+    pub credit_icon_animation_toggle: &'static str,
+    pub credit_icon_animation_caption: &'static str,
+    /// The Look inside window's title word, kept apart from the review's
+    /// Look inside button (docs/ui-copy-guide.md rule 4). Windows shows it
+    /// followed by the app's name in its switchers.
+    pub preview_window_title: &'static str,
+    /// Insights' breakdown note, where the shared key says "this Mac"
+    /// (owner-approved 2026-11-21).
+    pub insights_credit_scope: &'static str,
+}
+
+/// The Windows app's own words (`WindowsWordsCopy`).
+pub fn windows_words_copy() -> WindowsWordsCopy {
+    WindowsWordsCopy {
+        credit_icon_animation_toggle: CREDIT_ICON_ANIMATION_TOGGLE_TASKBAR,
+        credit_icon_animation_caption: CREDIT_ICON_ANIMATION_CAPTION_TASKBAR,
+        preview_window_title: "Look inside",
+        insights_credit_scope: "This week, from this PC",
+    }
+}
+
 /// The default Private AI promotion, shared by the native app and the
 /// separately published campaign feed. It is compiled into the contributor
 /// so a failed network read never makes the promotion disappear.
@@ -1924,6 +2013,45 @@ mod tests {
         let mut out = Vec::new();
         leaves(&serde_json::to_value(copy).unwrap(), "", &mut out);
         out
+    }
+
+    /// The Windows switch says what the Linux keys say (owner, 2026-11-19:
+    /// "Same as Linux").
+    #[test]
+    fn windows_words_are_the_linux_words() {
+        let linux = monitor_screens_copy().home_history;
+        let windows = windows_words_copy();
+        assert_eq!(
+            windows.credit_icon_animation_toggle,
+            linux.credit_icon_animation_toggle_linux
+        );
+        assert_eq!(
+            windows.credit_icon_animation_caption,
+            linux.credit_icon_animation_caption_linux
+        );
+        assert_eq!(
+            windows.credit_icon_animation_toggle,
+            "Animate taskbar and tray icons"
+        );
+    }
+
+    /// The Look inside window's title word is a key of its own, not the
+    /// review's Look inside button (docs/ui-copy-guide.md rule 4), with
+    /// the word the window was always titled; Windows appends the app's
+    /// name to it.
+    #[test]
+    fn the_preview_window_title_is_its_own_key() {
+        assert_eq!(windows_words_copy().preview_window_title, "Look inside");
+    }
+
+    /// Insights' breakdown note says PC on Windows, in the owner's words of
+    /// 2026-11-21. The shared key keeps the Mac's line.
+    #[test]
+    fn the_windows_breakdown_note_names_this_pc() {
+        assert_eq!(
+            windows_words_copy().insights_credit_scope,
+            "This week, from this PC"
+        );
     }
 
     /// The Settings card eyebrows the owner cut 2026-11-04 (Settings copy
@@ -2022,6 +2150,8 @@ mod tests {
             crate::daemon::preview::REASON_PREVIEW_TIMED_OUT,
             "witness_timeout",
             "witness_unreachable",
+            "witness_classifier_unavailable",
+            "witness_redaction_failed",
         ] {
             assert_eq!(
                 monitor_failure_line(label),
@@ -2243,8 +2373,10 @@ mod tests {
         let screens = monitor_screens_copy();
         let nav = &screens.settings_nav;
         let names: Vec<String> = words_of(nav).into_iter().map(|(_, word)| word).collect();
-        // #1146's twelve, plus macOS's Account and Payouts (2026-11-04).
-        assert_eq!(names.len(), 14, "#1146's twelve and two more: {names:?}");
+        // #1146's twelve, plus macOS's Account and Payouts (2026-11-04)
+        // and its General.
+        assert_eq!(names.len(), 15, "#1146's twelve and three more: {names:?}");
+        assert_eq!(nav.general, "General");
         assert_eq!(nav.connection, "Connection");
         assert_eq!(nav.account, "Account");
         assert_eq!(nav.payouts, "Payouts");
@@ -2335,6 +2467,59 @@ mod tests {
                     .any(|(_, word)| word.contains(&format!("{{{name}}}"))),
                 "{{{name}}} is documented but no string carries it"
             );
+        }
+    }
+
+    /// The Traces tree's folder column title names the Mac; every other
+    /// computer has its own words, approved by the owner 2026-11-18. The
+    /// Mac's own title is unchanged, and the export carries both.
+    #[test]
+    fn the_folder_column_has_a_computer_variant() {
+        let tree = monitor_traces_copy().tree;
+        assert_eq!(tree.column_folders, "Folders on this Mac");
+        assert_eq!(tree.column_folders_computer, "Folders on this computer");
+        assert!(!tree.column_folders_computer.contains("Mac"));
+        let json = serde_json::to_value(monitor_traces_copy()).expect("the words serialize");
+        assert_eq!(
+            json["tree"]["column_folders_computer"],
+            "Folders on this computer"
+        );
+    }
+
+    /// The map's words that name the Mac have a variant for every other
+    /// computer, in the owner's approved words (2026-11-17), and the Mac's
+    /// own are unchanged.
+    #[test]
+    fn the_maps_mac_words_have_a_computer_variant() {
+        let map = monitor_screens_copy().flow_map;
+        assert_eq!(map.legend_memory, "Memory stays on this Mac");
+        assert_eq!(map.memory_stays, "Memory files stay on this Mac.");
+        assert_eq!(
+            map.transfer_keep_note,
+            "The trace stays on this Mac with its memory. Nothing is sent."
+        );
+        assert_eq!(map.kept_here_one, "Kept on this Mac");
+        assert_eq!(map.kept_here, "{count} kept on this Mac");
+
+        assert_eq!(map.legend_memory_computer, "Memory stays on this computer");
+        assert_eq!(
+            map.memory_stays_computer,
+            "Memory files stay on this computer."
+        );
+        assert_eq!(
+            map.transfer_keep_note_computer,
+            "The trace stays on this computer with its memory. Nothing is sent."
+        );
+        assert_eq!(map.kept_here_one_computer, "Kept on this computer");
+        assert_eq!(map.kept_here_computer, "{count} kept on this computer");
+        for line in [
+            map.legend_memory_computer,
+            map.memory_stays_computer,
+            map.transfer_keep_note_computer,
+            map.kept_here_one_computer,
+            map.kept_here_computer,
+        ] {
+            assert!(!line.contains("Mac"), "{line}");
         }
     }
 

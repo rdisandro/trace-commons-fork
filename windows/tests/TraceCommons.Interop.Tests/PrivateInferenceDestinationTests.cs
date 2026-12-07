@@ -296,10 +296,16 @@ public class PrivateInferenceDestinationTests
     [Fact]
     public void TheRailItemBindsItsLabelRatherThanSpellingIt()
     {
+        // The rail is the Monitor window's tab strip now (W2): the Private AI
+        // tab's title is the core's tab word, as on the Mac
+        // (MonitorWindowView.swift:39-47), set from code, and the markup
+        // spells no label for it.
         string markup = ShellSource("TraceCommons.App/MainWindow.xaml");
-        Assert.Contains(
-            "ViewModel.PrivateInferenceDestination", markup, StringComparison.Ordinal);
-        Assert.Contains("OnShowPrivateInference", markup, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"TabInferenceLabel\" Grid.Column=\"0\" VerticalAlignment=\"Center\" />", markup, StringComparison.Ordinal);
+        string shell = ShellSource("TraceCommons.App/MainWindow.Shell.cs");
+        Assert.Contains("string title = MonitorWords.TabTitle(tab);", shell, StringComparison.Ordinal);
+        Assert.Matches(@"case MonitorTab\.Inference:\s*ViewModel\.ShowPrivateInference\(\);\s*_ = Observed\.Run\(PreparePrivateInferenceTabAsync\(\)", shell);
+        Assert.Matches(@"case MonitorTab\.Traces:\s*ViewModel\.ShowQueue\(\);\s*_ = Observed\.Run\(StartContributionsCoreAsync\(\)", shell);
     }
 
     /// <summary>
@@ -368,10 +374,16 @@ public class PrivateInferenceDestinationTests
         Assert.DoesNotContain("_privateInferenceOn", badge, StringComparison.Ordinal);
         Assert.DoesNotContain("PrivateInferenceOn", badge, StringComparison.Ordinal);
 
-        // And the markup: the rail badge's Visibility is the tone-derived
-        // property, never the switch.
+        // The tab's dot (W2): the reported state through the core's menu
+        // table, never the switch; the window shows it from that property.
+        string dot = Property(viewModel, "public DotStatus PrivateInferenceDot");
+        Assert.Contains("_privateInferenceState", dot, StringComparison.Ordinal);
+        Assert.DoesNotContain("PrivateInferenceOn", dot, StringComparison.Ordinal);
+        Assert.Contains(
+            "ViewModel.PrivateInferenceDot", ShellSource("TraceCommons.App/MainWindow.Shell.cs"), StringComparison.Ordinal);
+
+        // And the markup never binds the switch.
         string markup = ShellSource("TraceCommons.App/MainWindow.xaml");
-        Assert.Contains("ViewModel.PrivateInferenceIsWorking", markup, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "x:Bind ViewModel.PrivateInferenceOn", markup, StringComparison.Ordinal);
     }
@@ -383,12 +395,13 @@ public class PrivateInferenceDestinationTests
     [Fact]
     public void TheDestinationPageIsDrawnFromTheSharedSentences()
     {
-        string markup = ShellSource("TraceCommons.App/Controls/PrivateInferenceView.xaml");
+        string markup = ShellSource("TraceCommons.App/Controls/PrivateInferenceView.xaml")
+            + ShellSource("TraceCommons.App/Controls/PrivateInferenceSettingsView.xaml");
 
         foreach (string bound in new[]
         {
-            "ViewModel.Title",
-            "ViewModel.Subtitle",
+            "ViewModel.Heading.Title",
+            "ViewModel.Heading.Subtitle",
             "ViewModel.Exposure",
             "ViewModel.ToggleText",
             "ViewModel.StateText",
@@ -458,14 +471,16 @@ public class PrivateInferenceDestinationTests
     [Fact]
     public void TheShortcutsAreInAppAndThereIsNoGlobalHotkey()
     {
-        string markup = ShellSource("TraceCommons.App/MainWindow.xaml");
+        // The keyboard map is registered from code on the window's own tree
+        // (W2-D5 (a)): Ctrl+1..4 by position, Ctrl+comma, Ctrl+Shift+M.
+        string shell = ShellSource("TraceCommons.App/MainWindow.Shell.cs");
         foreach (string key in new[] { "Number1", "Number2", "Number3", "Number4" })
         {
-            Assert.Contains($"Key=\"{key}\"", markup, StringComparison.Ordinal);
+            Assert.Contains($"VirtualKey.{key}", shell, StringComparison.Ordinal);
         }
 
-        Assert.Contains("KeyboardAccelerator", markup, StringComparison.Ordinal);
-        Assert.Contains("OnTogglePrivateInferenceAccelerator", markup, StringComparison.Ordinal);
+        Assert.Contains("WindowRoot.KeyboardAccelerators.Add(", shell, StringComparison.Ordinal);
+        Assert.Contains("privateAI.Invoked += OnTogglePrivateInferenceAccelerator;", shell, StringComparison.Ordinal);
 
         // Comments are stripped first: the prose beside the accelerators
         // names the API it is deliberately not using.
@@ -503,40 +518,19 @@ public class PrivateInferenceDestinationTests
         Assert.Contains("_tray.PrivateInferenceRequested +=", window, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Settings points at the destination; it does not hold the switch any
-    /// more.
-    ///
-    /// <para>
-    /// The entry stays. Somebody who learned where the switch was should find
-    /// a pointer there rather than a hole, and the sentence saying so is the
-    /// Rust's like every other word on this surface. Two switches for one
-    /// thing would be two places for them to disagree, and the one that stays
-    /// is the one that also reports what actually happened.
-    /// </para>
-    /// </summary>
     [Fact]
-    public void TheSettingsEntryPointsAtTheDestinationRatherThanHoldingTheSwitch()
+    public void PrivateAiControlsAreInSettingsAndTheTabLinksToThem()
     {
-        string markup = ShellSource("TraceCommons.App/Controls/SettingsView.xaml");
-        Assert.Contains("Settings.PrivateInferenceMoved", markup, StringComparison.Ordinal);
-        Assert.Contains("Settings.PrivateInferenceDestination", markup, StringComparison.Ordinal);
-        Assert.Contains("OnOpenPrivateInference", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("OnPrivateInferenceToggled", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("Settings.PrivateInferenceToggle,", markup, StringComparison.Ordinal);
+        string tab = ShellSource("TraceCommons.App/Controls/PrivateInferenceView.xaml");
+        Assert.DoesNotContain("ViewModel.ToggleText", tab, StringComparison.Ordinal);
+        Assert.DoesNotContain("ViewModel.CredentialActionText", tab, StringComparison.Ordinal);
+        Assert.DoesNotContain("ViewModel.HarnessesTitle", tab, StringComparison.Ordinal);
+        Assert.Contains("OnSettingsLink", tab, StringComparison.Ordinal);
 
-        string viewModel = ShellSource(
-            "TraceCommons.App/ViewModels/ContributorSettingsViewModel.cs");
-        Assert.Contains("PrivateInferenceMoved", viewModel, StringComparison.Ordinal);
-        Assert.DoesNotContain("SetPrivateInferenceAsync", viewModel, StringComparison.Ordinal);
-
-        // The pointer is an event the window turns into navigation, so the
-        // control stays ignorant of the rail it sits in.
-        string codeBehind = ShellSource("TraceCommons.App/Controls/SettingsView.xaml.cs");
-        Assert.Contains("OpenPrivateInferenceRequested", codeBehind, StringComparison.Ordinal);
-        string window = ShellSource("TraceCommons.App/MainWindow.xaml.cs");
-        Assert.Contains(
-            "OpenPrivateInferenceRequested +=", window, StringComparison.Ordinal);
+        string settings = ShellSource("TraceCommons.App/Controls/PrivateInferenceSettingsView.xaml");
+        Assert.Contains("ViewModel.ToggleText", settings, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.CredentialActionText", settings, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.HarnessesTitle", settings, StringComparison.Ordinal);
     }
 
     /// <summary>

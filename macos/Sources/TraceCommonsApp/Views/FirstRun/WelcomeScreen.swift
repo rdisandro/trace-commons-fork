@@ -91,8 +91,29 @@ struct WelcomeScreen: View {
     @ObservedObject var runner: FirstRunRunner
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var openedAt = Date()
+    @State private var showingAgentPrompt = false
 
     var body: some View {
+        if showingAgentPrompt, let guidance = copy.agentConfiguration {
+            AgentConfigurationScreen(
+                copy: guidance,
+                onClose: { showingAgentPrompt = false },
+                start: copy.welcome.start,
+                onStart: { Self.startFromAgentGuidance(runner: runner) { showingAgentPrompt = false } })
+        } else {
+            welcome
+        }
+    }
+
+    /// Get started on the agent guidance: leave the guidance and take
+    /// Welcome's own step, so the daemon starts once the person declares
+    /// their tools, as the guidance's prerequisite asks.
+    static func startFromAgentGuidance(runner: FirstRunRunner, hideGuidance: () -> Void) {
+        hideGuidance()
+        runner.continueFromWelcome()
+    }
+
+    private var welcome: some View {
         GlassAnimationTimeline(paused: reduceMotion) { date in
             let elapsed = date.timeIntervalSince(openedAt)
             VStack(spacing: 0) {
@@ -114,16 +135,14 @@ struct WelcomeScreen: View {
                     .modifier(Rise(amount: WelcomeScreenLayout.risen(
                         after: elapsed, delay: WelcomeScreenLayout.bodyDelay, reduceMotion: reduceMotion)))
                     .padding(.bottom, 38)
-                Button(copy.welcome.start) {
-                    runner.continueFromWelcome(legal: copy.welcome.legal)
-                }
+                Button(copy.welcome.start) { runner.continueFromWelcome() }
                 .buttonStyle(GlassButtonStyle(.primary, size: .stage))
-                .disabled(!runner.canLeaveWelcome(legal: copy.welcome.legal))
                 .modifier(Rise(amount: WelcomeScreenLayout.risen(
                     after: elapsed, delay: WelcomeScreenLayout.buttonDelay, reduceMotion: reduceMotion)))
-                if let legal = copy.welcome.legal {
-                    FirstRunLegalPlaceholder(copy: legal, accepted: $runner.termsAccepted)
-                        .padding(.top, GlassTokens.Space.s6)
+                if let guidance = copy.agentConfiguration {
+                    Button(guidance.action) { showingAgentPrompt = true }
+                        .buttonStyle(GlassButtonStyle(.secondary))
+                        .padding(.top, GlassTokens.Space.s7)
                         .modifier(Rise(amount: WelcomeScreenLayout.risen(
                             after: elapsed, delay: WelcomeScreenLayout.buttonDelay, reduceMotion: reduceMotion)))
                 }
@@ -155,29 +174,6 @@ struct WelcomeScreen: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(copy.welcome.title)
         .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// The runner owns acceptance and enforces it before leaving Welcome.
-/// This checkbox never grants trace-sharing permission.
-struct FirstRunLegalPlaceholder: View {
-    let copy: FirstRunCopy.Welcome.Legal
-    @Binding var accepted: Bool
-
-    var body: some View {
-        VStack(spacing: GlassTokens.Space.s2) {
-            Toggle(copy.accept, isOn: $accepted)
-                .toggleStyle(GlassCheckboxStyle())
-                .glassType(GlassTokens.TypeScale.body)
-                .foregroundStyle(GlassColor.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: GlassTokens.Space.s4) {
-                Link(copy.terms, destination: copy.termsUrl)
-                Link(copy.privacy, destination: copy.privacyUrl)
-            }
-            .glassType(GlassTokens.TypeScale.caption)
-        }
-        .frame(maxWidth: 340)
     }
 }
 

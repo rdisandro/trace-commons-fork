@@ -106,7 +106,6 @@ public struct ShellWordsCopy: Decodable, Equatable, Sendable {
         public let connected: String
         public let notConnected: String
         public let queuedNothingSent: String
-        public let extraScanConfigured: String
         public let sessionFinishedAfter: String
         public let atMostOneNotification: String
         public let atMostOneNotificationOne: String
@@ -122,6 +121,11 @@ public struct ShellWordsCopy: Decodable, Equatable, Sendable {
         public let copy: String
         public let checksDaily: String
         public let checksAutomatically: String
+        /// Windows only (the Mac draws `checksDaily`); decoded so the
+        /// export and this table keep one field set.
+        public let checksEveryEightHours: String
+        /// Windows only (the Mac draws `checksAutomatically`).
+        public let installsWhenClosed: String
         public let managedByHomebrew: String
         public let homebrewReplaces: String
         public let updatesUnavailable: String

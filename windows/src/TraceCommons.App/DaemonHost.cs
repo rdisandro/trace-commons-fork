@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Chat;
 
 namespace TraceCommons.App;
 
@@ -26,6 +28,39 @@ public sealed class DaemonHost : IAsyncDisposable
     private TcDaemon? _daemon;
     private TcSubscription? _subscription;
 
+#if DEBUG
+    // Recorded sample data in place of a daemon when TRACE_COMMONS_SAMPLE is
+    // set (see SampleDaemon). Debug builds only: chosen here, before anything
+    // touches the state directory, and never started, attached or locked.
+    private readonly SampleDaemon? _sample = SampleDaemon.FromEnvironment();
+
+    /// <summary>Whether this launch reads recorded samples instead of a daemon.</summary>
+    public bool IsSample => _sample is not null;
+
+    /// <summary>Whether this sample also answers the tested-skill flow (the skillLearning and skillInstalled extras).</summary>
+    public bool SampleAnswersSkillLearning => _sample?.ExtraName is SampleDaemon.SkillLearningExtra or SampleDaemon.SkillInstalledExtra;
+#endif
+
+    /// <summary>
+    /// Where the shell keeps its own small marks (a closed card): the app's
+    /// local data, or the throwaway directory in a sample launch, so a sample
+    /// run writes nothing outside it.
+    /// </summary>
+    public string ShellStateDirectory
+    {
+        get
+        {
+#if DEBUG
+            if (_sample is not null)
+            {
+                return SampleDaemon.ThrowawayConfigDir();
+            }
+#endif
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TraceCommons");
+        }
+    }
+
     /// <summary>
     /// Raised on the UI thread when the queue may have changed. Carries no
     /// payload deliberately: the event frame's own data is a delta, and the
@@ -33,8 +68,35 @@ public sealed class DaemonHost : IAsyncDisposable
     /// </summary>
     public event Action? QueueChanged;
 
+    /// <summary>
+    /// The account consent writes are settled against, shared by every
+    /// window this host serves (checklist L2): a status read naming another
+    /// account, or an unenroll in Settings, voids presses made before it in
+    /// the main window too.
+    /// </summary>
+    public AccountGeneration Account { get; } = new();
+
     /// <summary>Raised on the UI thread when daemon status may have changed.</summary>
     public event Action? StatusChanged;
+
+    /// <summary>
+    /// <c>feature_flags_changed</c>: the window reads the snapshot again
+    /// (<see cref="FeatureFlagGate"/>). Declared on the subscription, since
+    /// the daemon sends it only to a subscriber that accepts it.
+    /// </summary>
+    public event Action? FeatureFlagsChanged;
+
+    /// <summary>A daemon started and is subscribed; raised on the UI thread. Never in a sample window.</summary>
+    public event Action? Started;
+
+    /// <summary>Raised when a start is refused (<see cref="StartRefused"/>).</summary>
+    public event Action? Refused;
+
+    /// <summary>
+    /// A model call was recorded (<c>inference_call_added</c>). The Private AI
+    /// tab re-reads its ledger on it, as the Mac's InferenceStore does.
+    /// </summary>
+    public event Action? InferenceCallAdded;
 
     /// <summary>
     /// Raised on the UI thread when the daemon says a digest is due, carrying
@@ -74,6 +136,62 @@ public sealed class DaemonHost : IAsyncDisposable
     public event Action<int>? Lagged;
 
     /// <summary>
+    /// Raised on the UI thread for a <c>reengage_due</c> this build can post
+    /// (<see cref="ReengageNotice"/>). Delivered only while
+    /// <see cref="AcceptedEvents"/> declares it.
+    /// </summary>
+    public event Action<ReengageNotice>? ReengageDue;
+
+    /// <summary>
+    /// The opt-in events this app renders, declared when the subscription is
+    /// made (<c>tc_subscribe_with_accepts</c>). Set before the daemon starts:
+    /// <c>reengage_due</c> only while the tray can show a notification
+    /// (<see cref="ReengageNotice.AcceptedEvents"/>).
+    /// </summary>
+    public IReadOnlyList<string> AcceptedEvents { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Gateway Chat's events (<see cref="ChatMethods.OptInEvents"/>, and
+    /// <c>snapshot</c>, <c>lagged</c> and <c>resync_required</c> as
+    /// <see cref="ChatEvent.Resync"/>), raised on the UI thread. The five
+    /// opt-in events arrive only while <see cref="SetChatEventsAccepted"/>
+    /// declared them.
+    /// </summary>
+    public event Action<ChatEvent>? ChatEventReceived;
+
+    private bool _chatEventsAccepted;
+
+    /// <summary>
+    /// Declares Chat's opt-in events while <c>chat_main_experience</c> is on,
+    /// and withdraws them when it goes off, on the live subscription
+    /// (<c>refreshReengageDeclaration</c>, AppModel.swift:1898-1905): the
+    /// whole list is declared again, <c>feature_flags_changed</c> and
+    /// <see cref="AcceptedEvents"/> included, never Chat's alone. On the UI
+    /// thread.
+    /// </summary>
+    public void SetChatEventsAccepted(bool on)
+    {
+        if (_chatEventsAccepted == on)
+        {
+            return;
+        }
+
+        _chatEventsAccepted = on;
+        if (_daemon is TcDaemon daemon && _subscription is not null)
+        {
+            daemon.Redeclare(CurrentAccepts());
+        }
+    }
+
+    /// <summary>Everything this app declares now: feature changes always, then <see cref="AcceptedEvents"/>, then Chat's while on.</summary>
+    private IReadOnlyList<string> CurrentAccepts() =>
+        WithChat(new[] { DaemonProtocol.Events.FeatureFlagsChanged }.Concat(AcceptedEvents).ToArray());
+
+    /// <summary>The list given, then Chat's opt-in events while they are declared.</summary>
+    private string[] WithChat(string[] accepts) =>
+        _chatEventsAccepted ? accepts.Concat(ChatMethods.OptInEvents).ToArray() : accepts;
+
+    /// <summary>
     /// Raised on the UI thread when the daemon's preview scheduler finishes
     /// and delivers one card's result -- the only way a card queued or
     /// running when it was requested ever gets filled in, since a build that
@@ -85,6 +203,14 @@ public sealed class DaemonHost : IAsyncDisposable
     {
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _configDir = configDir ?? DefaultConfigDir();
+#if DEBUG
+        // The reads that take a directory rather than a handle (the witness
+        // card) see an empty, never-created one, not the contributor's own.
+        if (_sample is not null)
+        {
+            _configDir = SampleDaemon.ThrowawayConfigDir();
+        }
+#endif
     }
 
     /// <summary>
@@ -131,15 +257,19 @@ public sealed class DaemonHost : IAsyncDisposable
     public string ConfigDir => _configDir;
 
     /// <summary>Whether a daemon is currently running in this process.</summary>
+#if DEBUG
+    public bool IsRunning => _daemon is not null || _sample is not null;
+#else
     public bool IsRunning => _daemon is not null;
+#endif
 
     /// <summary>
-    /// The core's quit prompt for this process: the hosting one while the
-    /// daemon runs here, the no-watcher one when none was started. Null only
-    /// if the core could not produce one.
+    /// The last start was refused for a cause other than undeclared session
+    /// folders (most often another instance holding the state directory);
+    /// cleared once a start succeeds. Settings draws the core's down title
+    /// for it rather than the onboarding notice (<c>MonitorGate.down</c>).
     /// </summary>
-    public Interop.QuitPrompt? QuitPrompt() =>
-        _daemon is { } daemon ? daemon.QuitPrompt() : Interop.QuitPrompt.WithoutWatcher();
+    public bool StartRefused { get; private set; }
 
     /// <summary>Changes whenever the running daemon connection is replaced or stopped.</summary>
     public long ConnectionGeneration { get; private set; }
@@ -182,11 +312,34 @@ public sealed class DaemonHost : IAsyncDisposable
         string? settingsJson = null,
         CancellationToken cancellationToken = default)
     {
-        if (_daemon is not null)
+#if DEBUG
+        if (_sample is not null)
         {
             return;
         }
+#endif
 
+        // Nothing starts once the host is disposed: the window that closed has
+        // already torn the daemon down, and a start would leak a new one.
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DaemonHost));
+        }
+
+        // One start at a time. The window starts the daemon quietly at
+        // launch (LaunchDaemonStart); a contribution start pressed while that
+        // runs joins it rather than racing it for the state directory's lock,
+        // and the roots screen's answer starts again if that one refused.
+        await _startGate.RunAsync(() => StartDaemonAsync(settingsJson, cancellationToken), () => _daemon is not null, retryAfterFailure: settingsJson is not null)
+            .ConfigureAwait(true);
+    }
+
+    private readonly DaemonStartGate _startGate = new();
+
+    private volatile bool _disposed;
+
+    private async Task StartDaemonAsync(string? settingsJson, CancellationToken cancellationToken)
+    {
         Directory.CreateDirectory(_configDir);
 
         // Nothing is watched that the contributor did not name. With no
@@ -195,13 +348,29 @@ public sealed class DaemonHost : IAsyncDisposable
         // back to the real ~/.claude and ~/.codex. That fallback is what this
         // client used to get, and it meant a contributor's whole session
         // history was scanned on the strength of never having been asked.
-        TcDaemon daemon = await Task
-            .Run(() => new TcDaemon(_configDir, settingsJson), cancellationToken)
-            .ConfigureAwait(true);
+        TcDaemon daemon;
+        try
+        {
+            daemon = await Task
+                .Run(() => new TcDaemon(_configDir, settingsJson), cancellationToken)
+                .ConfigureAwait(true);
+        }
+        catch (TcException exception) when (!exception.IsRootsNotDeclared)
+        {
+            StartRefused = true;
+            Refused?.Invoke();
+            throw;
+        }
 
+        StartRefused = false;
         _daemon = daemon;
         ConnectionGeneration++;
-        _subscription = daemon.Subscribe(OnDaemonEvent);
+        // feature_flags_changed always, as the Mac does; reengage_due only
+        // while the tray can show it (AcceptedEvents).
+        _subscription = daemon.Subscribe(
+            OnDaemonEvent,
+            WithChat(new[] { DaemonProtocol.Events.FeatureFlagsChanged }.Concat(AcceptedEvents).ToArray()));
+        Started?.Invoke();
     }
 
     /// <summary>
@@ -217,6 +386,16 @@ public sealed class DaemonHost : IAsyncDisposable
         string paramsJson = "{}",
         CancellationToken cancellationToken = default)
     {
+#if DEBUG
+        if (_sample is SampleDaemon sample)
+        {
+            string recorded = await Task
+                .Run(() => sample.Call(method, paramsJson), cancellationToken)
+                .ConfigureAwait(true);
+            return DaemonResponse.Parse(recorded);
+        }
+#endif
+
         TcDaemon? daemon = _daemon;
         if (daemon is null)
         {
@@ -264,6 +443,15 @@ public sealed class DaemonHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(entryId);
 
+#if DEBUG
+        // No transcript is recorded, and none is made up: refused, as an
+        // unrecorded method is.
+        if (_sample is not null)
+        {
+            throw new TcException(SampleDaemon.UnrecordedLabel);
+        }
+#endif
+
         TcDaemon daemon = _daemon
             ?? throw new TcException("daemon-not-started");
 
@@ -304,6 +492,49 @@ public sealed class DaemonHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// The turn index over the body an open preview showed
+    /// (<c>tc_preview_turns_json</c>), off the UI thread: the JSON, or null
+    /// when it could not be made (no daemon, a sample launch, or a refusal
+    /// such as <c>preview-body-changed</c>). The sheet says the core's
+    /// request-failed line for null, as the Mac does (PreviewSheet.swift:506-508).
+    /// </summary>
+    public async Task<string?> PreviewTurnsAsync(string entryId, string bodyDigest)
+    {
+        ArgumentNullException.ThrowIfNull(entryId);
+        ArgumentNullException.ThrowIfNull(bodyDigest);
+
+        if (_daemon is not TcDaemon daemon)
+        {
+            return null;
+        }
+
+        (string? json, _) = await Task.Run(() => daemon.PreviewTurns(entryId, bodyDigest)).ConfigureAwait(true);
+        return json;
+    }
+
+    /// <summary>
+    /// How the Missions page's catalogue read ends, and the catalogue when it
+    /// came back. The Mac's live client has no source for the page's shape
+    /// and answers <c>notAvailableYet</c> without asking the daemon
+    /// (LiveDaemonClient.swift:439-440), which counts as not served
+    /// (DaemonDataModels.swift:153-158), so a live launch draws a dash named
+    /// with the core's word for unknown (HomeStore.swift:215-217,
+    /// MissionsViews.swift:58-64), never a failure line. A sample launch gets
+    /// the Mac's hand-written provisional catalogue, or unreachable in
+    /// <c>coreDown</c> (SampleDaemonClient.swift:576-581).
+    /// </summary>
+    public (MissionRead Read, string? Json) MissionCatalogue()
+    {
+#if DEBUG
+        if (_sample is SampleDaemon sample)
+        {
+            return MissionSamples.Read(sample.Set);
+        }
+#endif
+        return (MissionRead.NotServed, null);
+    }
+
+    /// <summary>
     /// The subscription callback. Runs on a RUST BACKGROUND THREAD, so it does
     /// the minimum possible work and hops to the UI thread for everything
     /// else. Nothing here may touch observable state directly.
@@ -319,8 +550,18 @@ public sealed class DaemonHost : IAsyncDisposable
         // TryEnqueue rather than an assert: during shutdown the dispatcher can
         // already be gone, and an event arriving then is expected -- the ABI
         // explicitly permits a callback after tc_daemon_stop returns.
+        // Chat's frames, parsed off the UI thread like the rest; null for
+        // every other event. snapshot, lagged and resync_required come back
+        // as Resync, as the Mac maps them (DaemonDataClient.swift:609).
+        ChatEvent? chat = ChatEvent.Parse(evt);
+
         _dispatcher.TryEnqueue(() =>
         {
+            if (chat is not null)
+            {
+                ChatEventReceived?.Invoke(chat);
+            }
+
             switch (evt.Event)
             {
                 case DaemonProtocol.Events.QueueChanged:
@@ -332,6 +573,14 @@ public sealed class DaemonHost : IAsyncDisposable
                     StatusChanged?.Invoke();
                     break;
 
+                case DaemonProtocol.Events.FeatureFlagsChanged:
+                    FeatureFlagsChanged?.Invoke();
+                    break;
+
+                case "inference_call_added":
+                    InferenceCallAdded?.Invoke();
+                    break;
+
                 case DaemonProtocol.Events.DigestDue:
                     DigestDue?.Invoke(new DigestFacts(
                         evt.PendingCount,
@@ -339,6 +588,14 @@ public sealed class DaemonHost : IAsyncDisposable
                         evt.ContributedProjects,
                         evt.CreditPending,
                         evt.Contribution));
+                    break;
+
+                case DaemonProtocol.Events.ReengageDue:
+                    if (ReengageNotice.From(evt) is { } notice)
+                    {
+                        ReengageDue?.Invoke(notice);
+                    }
+
                     break;
 
                 case DaemonProtocol.Events.Lagged:
@@ -349,11 +606,13 @@ public sealed class DaemonHost : IAsyncDisposable
                     Lagged?.Invoke(evt.SkippedCount);
                     QueueChanged?.Invoke();
                     StatusChanged?.Invoke();
+                    FeatureFlagsChanged?.Invoke();
                     break;
 
                 case DaemonProtocol.Events.ResyncRequired:
                     QueueChanged?.Invoke();
                     StatusChanged?.Invoke();
+                    FeatureFlagsChanged?.Invoke();
                     break;
 
                 case DaemonProtocol.Events.PreviewReady:
@@ -377,6 +636,7 @@ public sealed class DaemonHost : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         TcDaemon? daemon = _daemon;
         TcSubscription? subscription = _subscription;
         _daemon = null;

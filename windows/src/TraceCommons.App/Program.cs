@@ -15,14 +15,27 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // The release pipeline's credential-store check (W25-D2). First, so it
+        // opens no window, starts no daemon, takes no single-instance key and
+        // is never handed to a running instance.
+        if (CredentialStoreCheck.RunIfRequested(Environment.GetEnvironmentVariable(CredentialStoreCheck.Variable)))
+        {
+            return 0;
+        }
         WinRT.ComWrappersSupport.InitializeComWrappers();
         // Subscribe before claiming the key: another process can redirect as
         // soon as registration succeeds, before the XAML window exists.
         AppInstance.GetCurrent().Activated += (_, activation) => Activations.Enqueue(activation);
         try
         {
-            var holder = AppInstance.FindOrRegisterForKey("TraceCommons.Main");
-            if (!holder.IsCurrent && Redirect(holder)) return 0;
+            // A recorded-sample launch stays out of single-instancing: it
+            // would hand itself to a running app and show that app's data,
+            // or hold the key and take a real launch's activation.
+            if (!IsSampleLaunch)
+            {
+                var holder = AppInstance.FindOrRegisterForKey("TraceCommons.Main");
+                if (!holder.IsCurrent && Redirect(holder)) return 0;
+            }
         }
         catch (Exception)
         {
@@ -31,14 +44,42 @@ public static class Program
             // the contributor must reopen it after recovering that window.
             // Activation credentials and exception messages are never logged.
         }
+#if DEBUG
+        // A sample launch's throwaway state (SampleDaemon.ThrowawayConfigDir)
+        // goes with it; a force-stopped one's is removed by the next launch.
+        _ = SampleDaemon.SweepThrowawayDirs(System.IO.Path.GetTempPath(), Environment.ProcessId, SampleDaemon.IsProcessRunning);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RemoveOwnThrowawayDir();
+#endif
         Application.Start(initialization =>
         {
             SynchronizationContext.SetSynchronizationContext(
                 new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             _ = new App();
         });
+#if DEBUG
+        RemoveOwnThrowawayDir();
+#endif
         return 0;
     }
+
+#if DEBUG
+    private static void RemoveOwnThrowawayDir() =>
+        _ = SampleDaemon.RemoveThrowawayDir(System.IO.Path.GetTempPath(), Environment.ProcessId);
+#endif
+
+    /// <summary>
+    /// Whether this launch reads recorded samples instead of a daemon
+    /// (<c>TRACE_COMMONS_SAMPLE</c>, Debug builds only; always false in
+    /// Release). Such a launch changes nothing on this machine outside the
+    /// window: no single-instance key, URL scheme, run at login or witness
+    /// files.
+    /// </summary>
+    internal static bool IsSampleLaunch =>
+#if DEBUG
+        SampleDaemon.IsRequested();
+#else
+        false;
+#endif
 
     internal static void ReceiveActivations(Action<AppActivationArguments> receive) => Activations.Attach(receive);
 

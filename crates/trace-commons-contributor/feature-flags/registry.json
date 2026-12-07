@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "registry_version": 8,
+  "flags": {
+    "chat_main_experience": {
+      "description": "Make Near AI Gateway Chat the primary launch window while keeping Gateway Monitor launchable on demand.",
+      "owner": "private-ai",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "chat_main_experience_v1"
+      ],
+      "timing": "next_start"
+    },
+    "claude_desktop_private_ai": {
+      "description": "Claude Desktop Code setup and dedicated Private AI routing",
+      "owner": "private-ai",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "claude_desktop_private_ai_v1"
+      ],
+      "timing": "live"
+    },
+    "hermes_integration": {
+      "description": "Hermes Agent and Hermes Gateway Private AI routing, plugin installation, and local CLI integration.",
+      "owner": "private-ai",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "hermes_integration_v1"
+      ],
+      "timing": "live"
+    },
+    "insights_skills": {
+      "description": "Local skill inventory, observed usage, public publisher feeds, and update detection in Insights.",
+      "owner": "TraceCommons",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "insights_skills_v1"
+      ],
+      "timing": "live"
+    },
+    "skills_server_catalog": {
+      "description": "Read the Skills catalog from the operator-signed server document instead of fetching publishers from GitHub; GitHub stays the fallback while no valid catalog is held.",
+      "owner": "TraceCommons",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "skills_server_catalog_v1"
+      ],
+      "timing": "live"
+    },
+    "skills_catalog_suggestions": {
+      "description": "Offer the opt-in setting that reports public GitHub skills missing from the Skills catalog, one anonymous request at a time. Sends nothing until the user opts in.",
+      "owner": "TraceCommons",
+      "class": "product",
+      "default": false,
+      "required_capabilities": [
+        "skills_catalog_suggestions_v1"
+      ],
+      "timing": "live"
+    }
+  }
+}

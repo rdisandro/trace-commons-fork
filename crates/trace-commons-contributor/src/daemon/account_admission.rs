@@ -63,16 +63,14 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a pass waits for the OS credential store. A read still running
 /// then carries on off the pass and fills the held session for a later one;
-/// this pass keeps R3.
-#[cfg(not(test))]
+/// this pass keeps R3. Test builds set their own bound (`SessionCache`).
+#[cfg_attr(test, allow(dead_code))]
 const CREDENTIAL_READ_TIMEOUT: Duration = Duration::from_secs(5);
-#[cfg(test)]
-const CREDENTIAL_READ_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// The longest a spent allowance is held without asking again, whatever
 /// `retry_after_seconds` says. Also what keeps a broken or hostile value
 /// from overflowing the clock.
-const MAX_HOLD: TimeDelta = TimeDelta::days(1);
+pub(super) const MAX_HOLD: TimeDelta = TimeDelta::days(1);
 
 /// The prefix of a native account session: `tcn1_<b64url tenant>.<secret>`.
 const NATIVE_TOKEN_PREFIX: &str = "tcn1_";
@@ -101,6 +99,8 @@ struct Answer {
     admission: AccountAdmission,
     /// Not asked again before this, for a spent allowance.
     hold_until: Option<DateTime<Utc>>,
+    /// Ingest actually said this, rather than the read failing.
+    answered: bool,
 }
 
 /// The account session between passes, and whether a credential-store read
@@ -110,6 +110,23 @@ struct Answer {
 struct SessionCache {
     loaded: Mutex<Option<LoadedAccountSession>>,
     reading: AtomicBool,
+    /// Tests only: how long a pass waits for the store. `None`, the default,
+    /// waits for the read to finish, so a test does not depend on how fast
+    /// a loaded runner gets to it; the stalled-store test sets a bound.
+    #[cfg(test)]
+    read_timeout: Mutex<Option<Duration>>,
+}
+
+impl SessionCache {
+    #[cfg(not(test))]
+    fn read_timeout(&self) -> Option<Duration> {
+        Some(CREDENTIAL_READ_TIMEOUT)
+    }
+
+    #[cfg(test)]
+    fn read_timeout(&self) -> Option<Duration> {
+        *self.read_timeout.lock().expect("read timeout lock")
+    }
 }
 
 /// Clears `reading` however the read ends, a panic included, so one failed
@@ -132,6 +149,9 @@ pub struct AccountAdmissionState {
     /// Taken by the supervisor, which starts a renewal off the pass
     /// (`account_session_renewal::renew_off_pass`).
     session_missing: AtomicBool,
+    /// Ingest refused an upload for account admission and has not answered
+    /// since. Survives a failed status read: the refusal is still its word.
+    ingest_refused: AtomicBool,
 }
 
 /// The fields of the status body this client reads. Everything else is
@@ -207,9 +227,48 @@ impl AccountAdmissionState {
         }
     }
 
+    /// Until when the last status read for `cfg` said its allowance is
+    /// spent, if it said so with a reset time. `None` for any other answer,
+    /// one read for another ingest or account, and no answer. The upload
+    /// pass sends nothing before then (`daemon::account_allowance_held`).
+    pub fn spent_until(&self, cfg: &ContributorConfig) -> Option<DateTime<Utc>> {
+        let key = AnswerKey::of(cfg);
+        match &*self.answer.lock().expect("account admission lock") {
+            Some(Answer {
+                key: held,
+                admission: AccountAdmission::AllowanceSpent,
+                hold_until,
+                ..
+            }) if *held == key => *hold_until,
+            _ => None,
+        }
+    }
+
+    /// Whether ingest has yet to say how it admits `cfg`'s account: nothing
+    /// read, no usable session, or a failed read. Decides only how a row is
+    /// described. The automatic gate reads [`Self::current`], where no answer
+    /// stays a no. A tenant outside the anchored namespaces is never asked,
+    /// so it is not waiting for anything.
+    pub fn awaiting_answer(&self, cfg: Option<&ContributorConfig>) -> bool {
+        let Some(cfg) = cfg else {
+            return false;
+        };
+        if !trace_commons_protocol::admission::is_anchored_tenant(&cfg.tenant_id)
+            || self.ingest_refused.load(Ordering::SeqCst)
+        {
+            return false;
+        }
+        let key = AnswerKey::of(cfg);
+        !matches!(
+            &*self.answer.lock().expect("account admission lock"),
+            Some(answer) if answer.key == key && answer.answered
+        )
+    }
+
     /// An admission refusal from ingest: whatever it said before, it does not
     /// admit this account by account now.
     pub fn refused(&self) {
+        self.ingest_refused.store(true, Ordering::SeqCst);
         if let Some(answer) = self.answer.lock().expect("account admission lock").as_mut() {
             answer.admission = AccountAdmission::NotAdvertised;
         }
@@ -227,6 +286,10 @@ impl AccountAdmissionState {
     }
 
     fn record(&self, key: AnswerKey, body: Option<StatusBody>, now: DateTime<Utc>) {
+        let answered = body.is_some();
+        if answered {
+            self.ingest_refused.store(false, Ordering::SeqCst);
+        }
         let (admission, hold_until) = match body {
             Some(body) => (
                 AccountAdmission::from_status(&body.authority, body.ready),
@@ -241,6 +304,7 @@ impl AccountAdmissionState {
             key,
             admission,
             hold_until,
+            answered,
         });
     }
 
@@ -258,7 +322,28 @@ impl AccountAdmissionState {
         );
     }
 
+    /// Record, for `cfg`, a status read at `now` saying the allowance is
+    /// spent until `retry_after_seconds` from then. Tests only.
+    #[cfg(test)]
+    pub(crate) fn record_spent_for_test(
+        &self,
+        cfg: &ContributorConfig,
+        retry_after_seconds: i64,
+        now: DateTime<Utc>,
+    ) {
+        self.record(
+            AnswerKey::of(cfg),
+            Some(StatusBody {
+                authority: "bounded".to_string(),
+                ready: false,
+                retry_after_seconds: Some(retry_after_seconds),
+            }),
+            now,
+        );
+    }
+
     fn forget(&self) {
+        self.ingest_refused.store(false, Ordering::SeqCst);
         *self.answer.lock().expect("account admission lock") = None;
     }
 
@@ -300,8 +385,12 @@ impl AccountAdmissionState {
                 Err(_) => None,
             }
         });
-        match tokio::time::timeout(CREDENTIAL_READ_TIMEOUT, read).await {
-            Ok(Ok(loaded)) => loaded,
+        let finished = match self.session.read_timeout() {
+            Some(bound) => tokio::time::timeout(bound, read).await.ok(),
+            None => Some(read.await),
+        };
+        match finished {
+            Some(Ok(loaded)) => loaded,
             _ => {
                 tracing::debug!("account session read did not finish; R3 stays in force");
                 None
@@ -382,14 +471,34 @@ pub async fn refresh(shared: &DaemonShared, now: DateTime<Utc>, dry_run: bool) {
         state.forget();
         return;
     };
+    // The answer also decides whether queue rows read "cannot be sent"
+    // (`contribution_eligibility::applies`), so a change in what that rule
+    // says is a change to every row: shells are told to read the queue again.
+    let rows_before = shared.eligibility_view_for(Some(&cfg));
+    read_answer(shared, &cfg, now, dry_run).await;
+    if shared.eligibility_view_for(Some(&cfg)) != rows_before {
+        shared.publish(super::ipc::EVENT_QUEUE_CHANGED, serde_json::json!({}));
+    }
+}
+
+/// One pass's read of the status, or the decision not to ask.
+async fn read_answer(
+    shared: &DaemonShared,
+    cfg: &ContributorConfig,
+    now: DateTime<Utc>,
+    dry_run: bool,
+) {
+    let state = &shared.account_admission;
+    // Asked when something is armed, for R3, and for an evidence-admitted
+    // contributor with nothing armed, whose rows the answer decides.
     if !trace_commons_protocol::admission::is_anchored_tenant(&cfg.tenant_id)
         || dry_run
-        || !anything_armed(shared)
+        || !(anything_armed(shared) || super::contribution_eligibility::evidence_flag(Some(cfg)))
     {
         state.forget();
         return;
     }
-    let key = AnswerKey::of(&cfg);
+    let key = AnswerKey::of(cfg);
     if !state.should_ask(&key, now) {
         return;
     }
@@ -407,7 +516,7 @@ pub async fn refresh(shared: &DaemonShared, now: DateTime<Utc>, dry_run: bool) {
         state.record(key, None, now);
         return;
     }
-    let reply = fetch_status(&cfg, &session.session.access_token).await;
+    let reply = fetch_status(cfg, &session.session.access_token).await;
     if let Some(rotated) = reply.rotated_token {
         // Stored against the snapshot the session was read under, so a
         // sign-out in the meantime is not overwritten. Either way the held
@@ -479,7 +588,7 @@ pub(crate) fn native_token_for_test(tenant: &str, secret: &str) -> String {
 mod tests {
     use super::*;
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
 
     fn cfg(ingest: &str, tenant: &str) -> ContributorConfig {
         let mut c = crate::commands::unenrolled_preview_config();
@@ -765,12 +874,37 @@ mod tests {
     }
 
     /// The OS credential store as the tests see it, counting reads and able
-    /// to stall them, the way a locked or prompting keychain does.
+    /// to stall them, the way a locked or prompting keychain does. A stalled
+    /// read blocks until the test releases it, not for a set time, so the
+    /// test cannot race the clock.
     #[derive(Default)]
     struct SlowStore {
         inner: super::super::cloud_credential_test_support::MemoryBackend,
         reads: AtomicUsize,
-        delay_ms: AtomicU64,
+        stalled: Mutex<bool>,
+        released: std::sync::Condvar,
+    }
+
+    impl SlowStore {
+        fn stall(&self) {
+            *self.stalled.lock().unwrap() = true;
+        }
+
+        fn release(&self) {
+            *self.stalled.lock().unwrap() = false;
+            self.released.notify_all();
+        }
+    }
+
+    /// Releases a stalled store however the test ends. A read left blocked
+    /// would hold the runtime's shutdown, turning a failed assertion into a
+    /// hang.
+    struct ReleaseOnDrop(Arc<SlowStore>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
     }
 
     impl super::super::credential_store::SecretBackend for SlowStore {
@@ -779,7 +913,12 @@ mod tests {
             reference: &super::super::credential_store::CredentialReference,
         ) -> Result<Vec<u8>, super::super::credential_store::CredentialError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(self.delay_ms.load(Ordering::SeqCst)));
+            let stalled = self.stalled.lock().unwrap();
+            drop(
+                self.released
+                    .wait_while(stalled, |stalled| *stalled)
+                    .unwrap(),
+            );
             self.inner.read(reference)
         }
         fn write(
@@ -1043,6 +1182,30 @@ mod tests {
         );
     }
 
+    /// An evidence-admitted contributor is asked with nothing armed: the
+    /// answer also decides whether their queue rows read "cannot be sent"
+    /// (`contribution_eligibility::applies`), which every contributor sees.
+    #[tokio::test]
+    async fn an_evidence_contributor_is_asked_with_nothing_armed() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = serve(status_router(StatusCode::OK, yes(), None, hits.clone())).await;
+        let mut d = Daemon::new(&base, &token("original"));
+        d.arm(false);
+        d.cfg.witness = Some(
+            serde_json::from_value(serde_json::json!({
+                "url": "https://witness.example",
+                "signing_address": format!("0x{}", "ab".repeat(20)),
+                "expected_measurements": [format!("mrtd={}", "ab".repeat(48))],
+                "admission_evidence": true,
+            }))
+            .unwrap(),
+        );
+        d.shared.store.save_config(&d.cfg).unwrap();
+        d.refresh().await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(d.current(), AccountAdmission::Advertised);
+    }
+
     /// A dry run sends nothing, so it asks nothing either.
     #[tokio::test]
     async fn nothing_is_asked_in_a_dry_run() {
@@ -1128,23 +1291,39 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let base = serve(status_router(StatusCode::OK, yes(), None, hits.clone())).await;
         let d = Daemon::new(&base, &token("original"));
-        d.os_store.delay_ms.store(1_500, Ordering::SeqCst);
+        *d.shared
+            .account_admission
+            .session
+            .read_timeout
+            .lock()
+            .unwrap() = Some(Duration::from_millis(50));
+        d.os_store.stall();
+        let _release = ReleaseOnDrop(d.os_store.clone());
 
-        let started = std::time::Instant::now();
-        d.refresh().await;
-        assert!(
-            started.elapsed() < Duration::from_millis(1_200),
-            "the pass waited {:?} for the credential store",
-            started.elapsed()
-        );
+        // The store does not answer until it is released below, so a pass
+        // that waited for it would never return; the outer bound only turns
+        // that hang into a failure.
+        tokio::time::timeout(Duration::from_secs(60), d.refresh())
+            .await
+            .expect("the pass waited for a stalled credential store");
         assert_eq!(d.current(), AccountAdmission::NotAdvertised);
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
         // While that read is out, a pass does not start another.
-        d.refresh().await;
-        assert_eq!(d.os_store.reads.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(60), d.refresh())
+            .await
+            .expect("the second pass waited for a stalled credential store");
+        assert!(
+            d.shared
+                .account_admission
+                .session
+                .reading
+                .load(Ordering::SeqCst),
+            "the stalled read is still out"
+        );
 
-        tokio::time::timeout(Duration::from_secs(10), async {
+        d.os_store.release();
+        tokio::time::timeout(Duration::from_secs(60), async {
             while d
                 .shared
                 .account_admission
@@ -1157,6 +1336,11 @@ mod tests {
         })
         .await
         .expect("the stalled read finishes");
+        assert_eq!(
+            d.os_store.reads.load(Ordering::SeqCst),
+            1,
+            "a pass started a second read while the first was out"
+        );
         d.refresh().await;
         assert_eq!(d.current(), AccountAdmission::Advertised);
         assert_eq!(
@@ -1164,5 +1348,70 @@ mod tests {
             1,
             "its read was used"
         );
+    }
+
+    /// Only something ingest said ends the wait: a status body, or a refusal
+    /// on an upload. A failed read after an answer is a wait again, except
+    /// after a refusal, which stands until ingest next answers.
+    #[test]
+    fn only_ingest_saying_something_ends_the_wait_for_an_answer() {
+        let anchored = format!("nearai-{}", "a".repeat(64));
+        let s = AccountAdmissionState::default();
+        let a = cfg("https://a.invalid", &anchored);
+        assert!(s.awaiting_answer(Some(&a)), "nothing read yet");
+
+        s.record(AnswerKey::of(&a), None, now());
+        assert!(s.awaiting_answer(Some(&a)), "a failed read is no answer");
+
+        s.record(
+            AnswerKey::of(&a),
+            body("legacy_evidence", false, None),
+            now(),
+        );
+        assert!(!s.awaiting_answer(Some(&a)), "ingest said evidence");
+        assert!(
+            s.awaiting_answer(Some(&cfg("https://b.invalid", &anchored))),
+            "an answer belongs to its ingest"
+        );
+
+        s.record(AnswerKey::of(&a), None, now());
+        assert!(s.awaiting_answer(Some(&a)), "the session ran out");
+
+        s.refused();
+        assert!(!s.awaiting_answer(Some(&a)), "ingest refused an upload");
+        s.record(AnswerKey::of(&a), None, now());
+        assert!(
+            !s.awaiting_answer(Some(&a)),
+            "a refusal outlives a failed read"
+        );
+
+        s.record(AnswerKey::of(&a), body("bounded", true, None), now());
+        s.record(AnswerKey::of(&a), None, now());
+        assert!(s.awaiting_answer(Some(&a)), "a later answer replaced it");
+        assert_eq!(
+            s.current(Some(&a)),
+            AccountAdmission::NotAdvertised,
+            "the automatic gate still reads no answer as no"
+        );
+    }
+
+    /// A refusal with no earlier answer still counts, and unenrolling drops it.
+    #[test]
+    fn a_first_refusal_counts_and_unenrolling_forgets_it() {
+        let anchored = format!("nearai-{}", "a".repeat(64));
+        let s = AccountAdmissionState::default();
+        let a = cfg("https://a.invalid", &anchored);
+        s.refused();
+        assert!(!s.awaiting_answer(Some(&a)));
+        s.forget_enrollment();
+        assert!(s.awaiting_answer(Some(&a)));
+    }
+
+    /// Only the anchored namespaces are ever asked, so no other tenant waits.
+    #[test]
+    fn a_tenant_that_is_never_asked_is_not_waiting() {
+        let s = AccountAdmissionState::default();
+        assert!(!s.awaiting_answer(Some(&cfg("https://a.invalid", "tenant-1"))));
+        assert!(!s.awaiting_answer(None));
     }
 }

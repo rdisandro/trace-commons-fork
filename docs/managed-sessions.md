@@ -101,9 +101,22 @@ tools whose executable availability is not checked.
   are not executed by this resolver; an installed wrapper alone is unavailable.
 - App sessions open in the terminal chosen at Settings > Private AI > **Open
   sessions in** (see "Terminal choice" below). The packaged `near-ai` helper
-  must be present. Flatpak host-terminal launching is unavailable; it requires
-  an explicit host bridge, so under Flatpak the picker offers nothing and is
-  not drawn. Show brings a session's Terminal tab to the front on macOS; a
+  must be present. A daemon inside a Flatpak sandbox cannot open a host
+  terminal, so there the picker offers nothing and is not drawn. When the
+  contributor daemon is installed on the host (the CLI installer and its
+  systemd user unit), the Flatpak window attaches to it over the host link,
+  `$XDG_RUNTIME_DIR/trace-commons/daemon.sock`, and the host daemon opens
+  host terminals as on any Linux install; its snapshot then carries
+  `capabilities.daemon_on_host: true`. Without a host daemon the Flatpak runs
+  its own daemon in the sandbox as before, with the unavailable line and a
+  "Set up" button; Launch opens the background-service dialog (install,
+  start or update the host daemon) until "Not now". First setup asks once,
+  before the folders screen, when the service is not running; an ordinary
+  start never does. Installing it while the dialog is open switches the
+  window over to the host daemon by itself, and uninstalling it later sends
+  the window back to its sandboxed daemon. See "No host daemon installed" in
+  `docs/superpowers/specs/2026-11-17-linux-flatpak-host-daemon-design.md`;
+  not yet run on Linux. Show brings a session's Terminal tab to the front on macOS; a
   session opened in another terminal app cannot be shown.
 - Each NEAR AI session owns an isolated IronWire proxy and key, pinned to the
   NEAR AI backend only, never to a model. It never changes the standard proxy
@@ -249,8 +262,10 @@ Settings, over the installed apps, starting on the current choice
 `capabilities.terminal_chosen` (true or false; an older daemon that omits it
 never asks). Open saves the pick as the default (`set_managed_terminal`),
 then launches, so the session opens there and the next dialog starts on it.
-With one terminal installed nothing is asked. Windows, Linux and Tauri pick
-only in Settings today.
+With one terminal installed nothing is asked. The GTK shell and the Windows
+app draw the same row in their Launch dialog (#1891). In GTK the launch-scope
+line beneath it names the terminal picked in the dialog, as on macOS. Tauri
+picks only in Settings today.
 
 **The test.** A terminal is offered only if it accepts both a command and a
 working directory from its scripting interface or command line, documented
@@ -263,9 +278,34 @@ tool in the session's folder itself.
 The settings key is `managed_terminal`; a daemon refuses another platform's
 id. The default is what shipped before the choice: Terminal on macOS and
 Windows Terminal on Windows. Linux shipped `x-terminal-emulator`, which fails
-the test, so the Linux default is GNOME Terminal; on a computer without it a
-launch is refused with "{terminal} wasn't found on this computer. Choose
-another in Settings." until another is chosen.
+the test, so the Linux default is GNOME Terminal.
+
+**Tool setup.** **Install** and **Update** open in the same terminal on
+macOS and on Linux outside Flatpak; the GTK shell does not draw them yet.
+
+**A missing default.** While the person has not chosen a terminal
+(`managed_terminal_chosen` false) and the default is not installed, the
+first installed terminal in picker order stands in for it: in the
+snapshot's `terminal_current`, `terminal_destination` and
+`launch_destination`, in a launch and in tool setup. Nothing is saved and
+no notice is shown; the picker shows the stand-in selected, and the default
+returns once it is installed. A terminal the person chose, and a stored
+value this build does not know, are never replaced: a launch in either
+when it was not found is refused with "{terminal} wasn't found on this
+computer. Choose another in Settings." Decided 2026-11-17 for the Linux
+launch work, on this evidence: GNOME replaced GNOME Terminal with Ptyxis
+(Ubuntu 25.10 and later, Fedora), so a stock GNOME desktop had an offered
+terminal and still refused every launch; macOS never reaches the rule
+(Terminal ships with it) and still refuses a chosen app it cannot find
+(`launch_macos`: "Never falls back to another app"); on Windows, Windows
+PowerShell stands in for a missing Windows Terminal (W14-D1 (b),
+2026-11-19); and the Windows and macOS shells already propose the first
+offered terminal when the current id is not among them
+(`ProposedTerminalIndex`, `proposedTerminal`). The Linux picker order is
+therefore also the fallback order: GNOME Terminal, Ptyxis, Konsole, Xfce
+Terminal, Ghostty, kitty, WezTerm, Alacritty, foot, Terminator. foot is
+counted only when `WAYLAND_DISPLAY` is set, so under X11 it is neither
+offered nor a stand-in.
 
 | Platform | Terminal | id | How the command and folder reach it | Evidence |
 | --- | --- | --- | --- | --- |
@@ -278,12 +318,17 @@ another in Settings." until another is chosen.
 | macOS | Rex | `rex` | Rex's own CLI, found inside the bundle LaunchServices names for `com.superlogical.rex` (`Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`) or in the copy the app keeps under Application Support; never on `PATH`. `open -b com.superlogical.rex` starts or raises the app, `rex ls --json` finds the Rex session labelled "Near AI Gateway" (`rex new Near AI Gateway --json -c <folder>` makes it when it is missing), and `rex api call -s <session> session.new_window -` opens the tab, with the request on stdin: a terminal block with `shell: "none"`, the helper's argv as `command`, the folder as `cwd`, and `exit.on_completion: false`. Every session is a tab of that one Rex session. Show runs `rex focus -s <session> <block>` and `open -b` again. No Apple Event, so macOS asks for no permission. Rex has no option to set an environment variable, so the ticket is in argv, as for kitty (owner decision D2) | the installed beta (`Rex Beta 0.1.0 (1758)`, API revision 10), `docs/superpowers/specs/2026-11-03-rex-herdr-terminal-integration.md`. A private beta with no published CLI contract (D8): its `rex ls --json` is read by value, not by field name |
 | macOS | Alacritty | `alacritty` | `open -n -b org.alacritty --args --working-directory <folder> --hold -e <helper> <args>` | as Linux Alacritty below; bundle id from `extra/osx/Alacritty.app/Contents/Info.plist` |
 | Windows | Windows Terminal | `windows_terminal` | `wt.exe new-tab --title "NEAR AI" -d <folder> <helper> <args>` | `new-tab --startingDirectory, -d` and `commandline` ("Executable with optional arguments"), <https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments> |
+| Windows | Windows PowerShell | `powershell` | Only where Windows Terminal is not installed (owner, W14-D1 (b), 2026-11-19). `powershell.exe -NoLogo -NoProfile -NoExit -Command <script>`, started with `CreateProcessW` in the folder (`lpCurrentDirectory`) and a console of its own (`CREATE_NEW_CONSOLE`, no standard handles passed, so the session reads and writes that console and never the daemon's). The script is one fixed text with nothing written into it: it moves to the folder with `Set-Location -LiteralPath $env:NEAR_AI_LAUNCH_FOLDER -ErrorAction Stop` (measured on Windows Server 2025, 2026-11-19: started in a folder named `$(whoami) @{a=1} [b] & c`, Windows PowerShell 5.1 read the brackets as a wildcard and began in its own folder), reads the helper's path, the config folder and the session id from `NEAR_AI_LAUNCH_HELPER`, `NEAR_AI_LAUNCH_CONFIG` and `NEAR_AI_LAUNCH_SESSION`, removes all four, and calls the helper with them as arguments; the ticket is in `NEAR_AI_LAUNCH_TICKET`, which `redeem-launch` reads and removes from the tool's environment, and which the script removes from the window's once the helper returns. A helper path or config folder ending in `\` is refused, because Windows PowerShell 5.1 quotes an argument holding a space without escaping a trailing backslash | `-NoExit` "Does not exit after running startup commands", `-NoProfile`, `-Command`, <https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe>; Windows PowerShell 5.1 has no `-WorkingDirectory` (PowerShell 7 only, <https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_pwsh>), so the folder is the process's and the script's |
 | Linux | GNOME Terminal | `gnome_terminal` | `gnome-terminal --working-directory=<folder> -- <helper> <args>` | `--working-directory=DIRNAME` "Set the terminal's working directory"; `--` is what the deprecated `-x, --execute` entry ("interpret all subsequent options as a program and arguments") says to use instead (`-e` is deprecated too), gnome-terminal(1), <https://manpages.debian.org/testing/gnome-terminal/gnome-terminal.1.en.html> |
 | Linux | Konsole | `konsole` | `konsole --workdir <folder> --hold -e <helper> <args>` | `--workdir dir` "Open with dir as the initial working directory"; `-e` "will catch all following arguments ... and execute it as command"; `--hold` "Do not close the initial session automatically when it ends", <https://docs.kde.org/stable_kf6/en/konsole/konsole/command-line-options.html> |
 | Linux | kitty | `kitty` | `kitty --directory <folder> --hold <helper> <args>` | synopsis `kitty [options] [program-to-run ...]`; `--directory` "Change to the specified directory when launching"; `--hold` "Remain open, at a shell prompt, after child process exits", kitty(1), <https://sw.kovidgoyal.net/kitty/invocation/> |
 | Linux | WezTerm | `wezterm` | `wezterm --config exit_behavior="Hold" start --always-new-process --cwd <folder> -- <helper> <args>` | `start`: `--cwd` "Specify the current working directory for the initially spawned program", `--always-new-process` "don't try to ask an existing wezterm GUI instance to start the command", and the program after `--`, <https://wezterm.org/cli/start.html>; `--config 'exit_behavior="Hold"'`, <https://wezterm.org/config/files.html>, "keep the pane open after the program exits", <https://wezterm.org/config/lua/config/exit_behavior.html> |
 | Linux | Alacritty | `alacritty` | `alacritty --working-directory <folder> --hold -e <helper> <args>` | `--working-directory` "Start the shell in the specified working directory"; `--hold` "Remain open after child process exits"; `-e, --command` "Command and args to execute (must be last argument)", alacritty(1), <https://manpages.debian.org/trixie/alacritty/alacritty.1.en.html> |
 | Linux | Ghostty | `ghostty` | `ghostty --working-directory=<folder> --wait-after-command=true -e <helper> <args>` | "Every configuration key is a valid CLI flag", <https://ghostty.org/docs/config>; `working-directory`, `wait-after-command`, and `-e` sets `initial-command` and "Disables shell expansion since the input is expected to already be shell-expanded", <https://ghostty.org/docs/config/reference> |
+| Linux | Ptyxis | `ptyxis` | `ptyxis --working-directory=<folder> -- <helper> <args>`. A folder holding `%`, `#` or `?` is refused: Ptyxis makes the folder `file://<folder>` with nothing escaped (`src/ptyxis-application.c`) and turns that back into a path with `g_file_new_for_uri` and `g_file_peek_path` (`src/ptyxis-client.c`), which unescapes `%41` to `A` and does not read a `#` as part of a local path; `?` is refused as a precaution. A path it cannot read opens the home folder instead. Whether plain spaces and quotes survive that round trip is checked only by the Linux smoke test below. The command after `--` is quoted by Ptyxis with `g_shell_quote` and parsed back with `g_shell_parse_argv` (`src/main.c`), an exact round trip with no expansion, and `--` implies a new instance. No option holds the window | `-d, --working-directory` "Set the current working directory for a new tab [--tab], window [--window], or custom command [-- COMMAND...]"; synopsis `[-- PROGRAM ARGUMENTS]`; `--standalone`: "Single instance mode is implied when running a -- command", ptyxis(1), <https://manpages.debian.org/testing/ptyxis/ptyxis.1.en.html>; source <https://gitlab.gnome.org/chergert/ptyxis> |
+| Linux | Xfce Terminal | `xfce4_terminal` | `xfce4-terminal --working-directory=<folder> --hold -x <helper> <args>`. A running instance receives the whole argv over D-Bus and parses it again (`terminal/main.c`), so the command stays argv | `--working-directory=directory` "Set directory as the working directory for the terminal"; `-H, --hold` "Causes the terminal to be kept around after the child command has terminated"; `-x, --execute` "Execute the remainder of the command line inside the terminal", <https://docs.xfce.org/apps/xfce4-terminal/command-line>; `-x` copies the rest of argv as the command (`g_strdupv`, `terminal/terminal-options.c`), unlike `-e`, which is shell-parsed |
+| Linux | foot | `foot` | `foot --working-directory=<folder> --hold <helper> <args>`. Wayland only | synopsis `foot [OPTIONS] <command> [COMMAND OPTIONS]`; `--working-directory` "Initial working directory for the client application"; `--hold` "Remain open after child process exits"; "All trailing (non-option) arguments are treated as a command, and its arguments, to execute", foot(1), <https://codeberg.org/dnkl/foot/src/branch/master/doc/foot.1.scd>; option parsing stops at the first non-option (`+` in the `getopt_long` string, `main.c`) |
+| Linux | Terminator | `terminator` | `terminator --no-dbus --working-directory=<folder> -x <helper> <args>`. `--no-dbus` because a running Terminator handed the command over D-Bus joins it with spaces into one string a shell runs (`terminatorlib/optionparse.py`, `' '.join`); started alone, the list is spawned as argv (`terminatorlib/terminal.py`). No option holds the window | `-x, --execute` "Run the rest of the command line instead of the default shell or profile specified command"; `--working-directory` "Set the terminal's working directory"; `-u, --no-dbus` "Disable DBus", terminator(1), <https://manpages.debian.org/testing/terminator/terminator.1.en.html>; `-x` keeps the rest as a list (`nargs=argparse.REMAINDER`, `terminatorlib/optionparse.py`), source <https://github.com/gnome-terminator/terminator> |
 
 **Group sessions in herdr.** A switch under the picker (settings key
 `managed_herdr`, off by default; owner decisions D3-D6, 2026-11-03) opens
@@ -314,7 +359,19 @@ directly. herdr's Windows named pipe is not spoken yet.
 Windows Terminal reads `;` anywhere in its command line as the start of a new
 command (same page: "Commands provide the action, or list of actions separated
 by semicolons"). A launch whose folder, helper path or config folder holds a
-`;` is refused there rather than escaped.
+`;` is refused there rather than escaped. Windows Terminal also expands
+`%NAME%` in the command it starts, with no escape: measured on Windows
+Server 2025 with Windows Terminal 1.25.3131.0 (2026-11-19), a config folder
+`cfg %USERNAME% x` reached the helper as `cfg tcdev x`. A helper path or
+config folder holding `%` is refused. The folder, told by `-d`, arrived
+unexpanded, as did spaces, `'`, `& ^ ( ) ! = ,`, a leading `-`, a backtick,
+`$`, non-ASCII text and the drive root, so none of those is refused. Windows PowerShell is offered only where Windows Terminal is not
+installed: never as a second choice beside it, so a computer with Windows
+Terminal is not asked which terminal on every launch, and a missing
+Windows Terminal is stood in for, as a missing Linux default is. The
+check is `windows/scripts/managed-terminal-launch-smoke.ps1`, which runs
+`managed::terminal::windows_tests::real_windows_terminals_receive_the_folder_and_every_argument`
+in the interactive session; any terminal added for Windows must pass it.
 
 **Left out.**
 
@@ -324,26 +381,24 @@ by semicolons"). A launch whose folder, helper path or config folder holds a
   (<https://www.debian.org/doc/debian-policy/ch-customized-programs.html>),
   so the alternative cannot be relied on to take one.
 
-**What this costs.** A Linux computer with none of GNOME Terminal, Konsole or
-Ghostty (an XFCE, Sway or i3 desktop, say) could launch through
+**What this costs.** A Linux computer with none of the ten terminals above
+(an xterm-only or Tilix-only desktop, say) could launch through
 `x-terminal-emulator` before and cannot now: the picker offers nothing and
 is not drawn, and the managed-sessions screen shows its "unavailable" line
-with Launch off, until another terminal is added by the test above. The
-same holds on Windows without Windows Terminal, as it did before. On macOS
-Launch is never turned off this way, because Terminal is always there.
-- The Windows console host, through PowerShell or directly: `powershell.exe`
-  takes a command only as PowerShell source (`-Command`, or `-EncodedCommand`
-  for the same text in base64), so the folder would have to be quoted into a
-  script; `-WorkingDirectory` exists only in PowerShell 7 (`pwsh`), which is
-  not on every Windows computer. Starting the helper directly with
-  `CREATE_NEW_CONSOLE` passes the test on paper, but whether the new console
-  or the daemon's own standard handles reach the session depends on how the
-  daemon was started, and that cannot be checked without a Windows run. It
-  can be added once a Windows smoke test shows the session gets the console.
-  `cmd.exe` takes its command only as one string.
-- Other Linux terminals (foot, xfce4-terminal, Tilix) have not been
-  evaluated; each can be added once its documented flags are checked
-  against the test above.
+with Launch off, until another terminal is added by the test above. On
+macOS and Windows Launch is never turned off this way: Terminal is always
+there, and so is Windows PowerShell.
+- `cmd.exe`, which takes its command only as one string, and PowerShell 7
+  (`pwsh`), which is not on every Windows computer. Windows PowerShell is
+  offered instead (above), with nothing written into its script.
+- Tilix, as of 2026-11-17. Its only command option, `-e, --command`
+  ("Execute all text after this parameter as a command", tilix(1),
+  <https://manpages.debian.org/testing/tilix/tilix.1.en.html>), does not
+  keep argv: before parsing, Tilix joins every argument after `-e` or `-x`
+  into one string, double-quoting only those that contain a space and
+  escaping only `"` (`source/app.d`, <https://github.com/gnunn1/tilix>), and
+  passes that string on as its `--command` value. The command reaches it as
+  one string rather than as argv, so it fails the test.
 - Warp (macOS), as of 2026-10-30. It has no AppleScript dictionary and no
   command line that opens a local window with a command
   (<https://github.com/warpdotdev/warp/issues/3364>; the `oz` CLI runs
@@ -362,8 +417,15 @@ Launch is never turned off this way, because Terminal is always there.
   command and a folder.
 
 Every launch path except macOS Terminal still needs the release smoke test
-below on its platform: none of the Windows or Linux terminals is started by
-the test suite.
+below on its platform. No CI job starts a Windows or Linux terminal. On a
+Linux desktop, `scripts/linux/managed-terminal-launch-smoke.sh` runs the
+ignored test
+`managed::terminal::tests::real_linux_terminals_receive_the_folder_and_every_argument`:
+for each offered terminal installed there, it opens the terminal's real
+launch argv with a stub helper that writes its working directory and its
+arguments to a file, and checks that a folder holding spaces, both quotes,
+`$`, a backtick and a leading dash, and every argument, arrived whole. It
+fails when no terminal was started.
 
 ## OpenCode sessions
 

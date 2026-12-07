@@ -106,6 +106,13 @@ pub struct LaunchRequest {
     /// `capabilities.background_model`.
     #[serde(default, skip_serializing)]
     pub background_model: Option<String>,
+    /// Sandbox inputs, network allowlist, and resource limits for Red Team
+    /// launches. Refused on every other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<super::sandbox::SandboxSettings>,
+    /// Optional initial prompt handed to the tool on launch (at most 64 KiB UTF-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +236,17 @@ pub struct LaunchContext {
     /// conversation id from it. Additive: absent for a fresh conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_of: Option<Uuid>,
+    /// Validated sandbox settings for a Red Team launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<super::sandbox::SandboxSettings>,
+    /// NEAR AI key handed to the terminal helper only for Red Team launches
+    /// (`ToolId::RedTeam`). Never placed in argv, environment, or disk, and
+    /// never passed into OpenCode or the guest VM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_team_key: Option<super::secrets::RedactedSecret>,
+    /// Optional initial prompt handed to the tool on launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,8 +471,12 @@ impl SessionRegistry {
                 {
                     return Err(ManagedError::InvalidRequest);
                 }
-                self.report(report)?;
-                let _ = std::fs::remove_file(self.store.dir().join(name));
+                match self.report(report) {
+                    Ok(()) | Err(ManagedError::Conflict) => {
+                        let _ = std::fs::remove_file(self.store.dir().join(name));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(())
@@ -1147,6 +1169,12 @@ impl SessionRegistry {
             background_model: entry.request.background_model.clone(),
             collect_traces: entry.request.collect_traces,
             cli_options: entry.cli_options_text.clone()?,
+            red_team_inputs: entry
+                .request
+                .sandbox
+                .as_ref()
+                .map(|s| s.inputs.clone())
+                .unwrap_or_default(),
         })
     }
 
@@ -1233,6 +1261,8 @@ impl SessionRegistry {
         let session = entry.view.clone();
         let coding = entry.request.purpose == LaunchPurpose::Coding;
         let resume_of = entry.request.resume_of;
+        let sandbox = entry.request.sandbox.clone();
+        let initial_prompt = entry.request.initial_prompt.clone();
         self.commit(next)?;
         // The launch has happened; failing to record it only shows the
         // first-launch explanation again, so it never fails the launch.
@@ -1248,6 +1278,9 @@ impl SessionRegistry {
             route_models: None,
             route_native_responses: None,
             resume_of,
+            sandbox,
+            red_team_key: None,
+            initial_prompt,
         })
     }
 
@@ -1709,6 +1742,8 @@ mod tests {
             keep_saved_model: true,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let id = registry
             .prepare(request.clone(), &sign_in)
@@ -1742,6 +1777,8 @@ mod tests {
                 LaunchRequest {
                     keep_saved_model: false,
                     background_model: None,
+                    sandbox: None,
+                    initial_prompt: None,
                     ..again
                 },
                 &sign_in,
@@ -1781,6 +1818,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let agent = "---\nname: a\nmodel: anthropic/claude-opus-5-5\n---\n";
 
@@ -1842,6 +1881,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: Some("z-ai/glm-5.3-flash".into()),
+            sandbox: None,
+            initial_prompt: None,
         };
         let id = registry
             .prepare(request.clone(), &sign_in)
@@ -1881,6 +1922,8 @@ mod tests {
             .prepare(
                 LaunchRequest {
                     background_model: None,
+                    sandbox: None,
+                    initial_prompt: None,
                     ..again.clone()
                 },
                 &sign_in,
@@ -1938,6 +1981,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let sign_in = crate::managed::signin::entry(ToolId::Opencode).unwrap();
         assert_eq!(
@@ -2016,6 +2061,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         }
     }
 
@@ -2212,6 +2259,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let launch = registry.prepare(request, &account).unwrap();
         let mut value = serde_json::to_value(&registry.data).unwrap();
@@ -2251,6 +2300,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         };
         let launch = registry.prepare(request.clone(), &account).unwrap();
         registry.data.entries[0].ticket_expires = Utc::now() - Duration::seconds(1);
@@ -2295,6 +2346,8 @@ mod tests {
             keep_saved_model: false,
             resume_of: None,
             background_model: None,
+            sandbox: None,
+            initial_prompt: None,
         }
     }
 

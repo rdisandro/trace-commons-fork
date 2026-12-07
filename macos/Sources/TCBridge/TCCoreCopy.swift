@@ -112,12 +112,6 @@ public enum TCCoreCopy {
         take(tc_withdrawal_confirmation_prompt_text())
     }
 
-    /// `tc_privacy_scan_copy_json`: the extra privacy scan's words. Decoded
-    /// by `TCShellCore.PrivacyScanCopy`.
-    public static func privacyScanCopyJSON() -> String? {
-        take(tc_privacy_scan_copy_json())
-    }
-
     /// `tc_health_copy_json`: the health banner's words. `reachable` is this
     /// shell's own liveness fact; a nil or empty `label` on a reachable
     /// daemon is nil (nothing to show). A nil `maxQueueEntries` is passed as
@@ -246,10 +240,24 @@ public enum TCCoreCopy {
         take(tc_decisions_owed_text(decisionsOwed.map(Int64.init) ?? -1))
     }
 
-    /// `tc_quit_prompt_json` with no handle: the prompt for a process with no
-    /// watcher to stop. `TCDaemon.quitPromptJSON()` is the one to use while
-    /// a daemon handle exists.
-    public static func quitPromptWithoutWatcherJSON() -> String? {
-        take(tc_quit_prompt_json(nil))
+    /// `tc_quit_reason_prompt_json`: the quit prompt naming what quitting
+    /// stops. Nil when neither is true (no prompt), or on a caught panic.
+    /// Decoded by `TCShellCore.QuitPrompt`.
+    public static func quitReasonPromptJSON(stopsCompute: Bool, stopsPrivateAI: Bool) -> String? {
+        take(tc_quit_reason_prompt_json(stopsCompute ? 1 : 0, stopsPrivateAI ? 1 : 0))
+    }
+
+    /// `tc_chat_copy_json`: Gateway Chat UI copy (`chat_copy::chat_copy`).
+    /// Decoded by `TCShellCore.ChatCopy`.
+    public static func chatCopyJSON() -> String? {
+        take(tc_chat_copy_json())
+    }
+
+    /// `tc_chat_tier_disclosure_line`: one-line composer disclosure for
+    /// `"near_ai"`, `"external"`, or `"incognito"` (nil or unknown fails closed
+    /// to the `"incognito"` line, which claims the least).
+    public static func chatTierDisclosureLine(_ tier: String?) -> String? {
+        guard let tier else { return take(tc_chat_tier_disclosure_line(nil)) }
+        return take(tier.withCString { tc_chat_tier_disclosure_line($0) })
     }
 }

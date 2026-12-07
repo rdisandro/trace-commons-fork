@@ -12,6 +12,7 @@ using TraceCommons.App;
 
 using Microsoft.UI.Dispatching;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 
 namespace TraceCommons.App.ViewModels;
 
@@ -67,6 +68,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// </summary>
     private IReadOnlyList<string> _undoEntryIds = Array.Empty<string>();
 
+    /// <summary>When the approval the undo covers was made: a demand key, so a
+    /// second approval of the same session opens the inspector again.</summary>
+    private DateTimeOffset? _undoApprovedAt;
+
+    /// <summary>The folder whose Submit all is in flight, for inspector demand.</summary>
+    private string? _submittingFolder;
+
+    /// <summary>Whether this window's clocks may run: false while it is hidden
+    /// to the tray or minimised (<see cref="SetClocksRunning"/>).</summary>
+    private bool _clocksRunning = true;
+
     /// <summary>
     /// The toast line behind the current undo bar, from
     /// <see cref="ApprovalHold.Toast"/>. It says exactly what happened, so
@@ -79,7 +91,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private QueueGroupViewModel? _openFolder;
     private HealthCopy? _health;
     private HealthNavigationTarget _healthNavigation;
-    private ArmingOffer? _armingOffer;
     private HealthCopy? _witness;
     private GateHeldNotice? _gateHeld;
     private HistoryRollup _rollup = new();
@@ -151,12 +162,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
         // remaining count and retires the bar when the daemon's hold runs
         // out; it does not rebuild the bar, so a pointer already resting on
         // Undo does not have the button pulled out from under it.
+        // The arming offer's two answers, settled against the press that sent
+        // them (AppModel.swift:2219-2258). The card leaves only on a confirmed
+        // reply; the refresh re-reads the projects and the offer.
+        Arming = new ArmingOfferFlow(
+            (method, payload) => _host.CallAsync(method, payload),
+            () => RefreshAsync(),
+            span => Task.Delay(span),
+            () => MonitorWords.ProjectModeFailed);
+        Arming.Changed += RaiseArming;
+        _host.Account.BoundaryCrossed += Arming.AccountBoundary;
+
         _undoTick = _host.Dispatcher.CreateTimer();
         _undoTick.Interval = TimeSpan.FromSeconds(1);
         _undoTick.Tick += (_, _) => OnUndoTick();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>The daemon host, for the map pane's own reads (TracesMapView).</summary>
+    internal DaemonHost Host => _host;
 
     /// <summary>The pending queue, newest state as the daemon reports it.</summary>
     public ObservableCollection<QueueEntryViewModel> Pending { get; } = new();
@@ -405,9 +430,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// </remarks>
     public string QueueCountText => TrayModel.DecisionCountText(_decisionsOwed);
 
-    public string QueueCountToolTip => _decisionsOwed is null
-        ? TrayModel.DecisionCountUnavailable
-        : string.Empty;
+    public string? QueueCountToolTip => TrayModel.DecisionCountToolTip(_decisionsOwed);
+
+    /// <summary>
+    /// The Traces tab's text equivalent for its badge: the core's
+    /// decisions-owed sentence (MonitorWindowView.swift:604-606).
+    /// </summary>
+    public string TracesTabDescription => MonitorWords.TracesDescription(_decisionsOwed);
 
     /// <summary>Whether there is a badge to draw at all.</summary>
     public bool HasQueueCount => QueueCountText.Length > 0;
@@ -425,6 +454,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Raise(nameof(ShieldIsAttention));
         Raise(nameof(QueueCountText));
         Raise(nameof(QueueCountToolTip));
+        Raise(nameof(TracesTabDescription));
         Raise(nameof(HasQueueCount));
     }
 
@@ -447,7 +477,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PrivateInference,
         Insights,
         MissionDrafts,
-        Settings,
+        Home,
+        Missions,
     }
 
     public bool ShowingQueue => _pane == MainPane.Queue;
@@ -459,6 +490,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool ShowingInsights => _pane == MainPane.Insights;
 
     public bool ShowingMissionDrafts => _missionsShown && _pane == MainPane.MissionDrafts;
+
+    /// <summary>
+    /// Home's commons catalogue page (W23), apart from Mission drafts as on
+    /// the Mac (HomeViews.swift:87-98), and hidden with them.
+    /// </summary>
+    public bool ShowingMissions => _missionsShown && _pane == MainPane.Missions;
 
     private bool _missionsShown;
 
@@ -480,7 +517,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SetPane(MainPane.MissionDrafts);
     }
 
-    public bool ShowingSettings => _pane == MainPane.Settings;
+    public void ShowMissions()
+    {
+        if (!_missionsShown)
+        {
+            return;
+        }
+
+        SetPane(MainPane.Missions);
+    }
+
+    /// <summary>
+    /// Home's overview: the Monitor window's first tab. Settings is its own
+    /// window now, not a pane (spec W2-D2 (a)).
+    /// </summary>
+    public bool ShowingHome => _pane == MainPane.Home;
+
+    public void ShowHome() => SetPane(MainPane.Home);
 
     public void ShowQueue() => SetPane(MainPane.Queue);
 
@@ -488,10 +541,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void ShowPrivateInference() => SetPane(MainPane.PrivateInference);
 
-    public void ShowSettings() => SetPane(MainPane.Settings);
+    public bool HasSelectedPane { get; private set; }
 
     private void SetPane(MainPane pane)
     {
+        HasSelectedPane = true;
         if (_pane == pane)
         {
             return;
@@ -506,9 +560,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Raise(nameof(ShowingQueue));
         Raise(nameof(ShowingHistory));
         Raise(nameof(ShowingPrivateInference));
-        Raise(nameof(ShowingSettings));
+        Raise(nameof(ShowingHome));
         Raise(nameof(ShowingInsights));
         Raise(nameof(ShowingMissionDrafts));
+        Raise(nameof(ShowingMissions));
     }
 
     // --- The health banner -------------------------------------------------
@@ -540,43 +595,80 @@ public sealed class MainViewModel : INotifyPropertyChanged
     // being a dismissal this window forgets. This holds whichever offer
     // arrived and renders it; it never decides one for itself.
 
-    /// <summary>Whether there is a project worth offering to arm.</summary>
-    public bool HasArmingOffer => _armingOffer is not null;
+    /// <summary>The offer's card and its answers (<see cref="ArmingOfferFlow"/>).</summary>
+    public ArmingOfferFlow Arming { get; }
+
+    private ArmingOffer? _armingCopyFor;
+    private ProjectArmingCopy? _armingCopy;
+
+    /// <summary>
+    /// The core's words for the offer on screen, decoded once per offer
+    /// (<c>tc_arming_offer_copy_json</c>). Null draws no card: arming is not
+    /// offered in words this shell wrote (ProjectArmingCopy.swift:13-15).
+    /// </summary>
+    private ProjectArmingCopy? ArmingCopy
+    {
+        get
+        {
+            if (!Equals(_armingCopyFor, Arming.DrawnOffer))
+            {
+                _armingCopyFor = Arming.DrawnOffer;
+                _armingCopy = Arming.DrawnOffer is { } offer ? ProjectArmingCopy.For(offer) : null;
+            }
+
+            return _armingCopy;
+        }
+    }
+
+    /// <summary>Whether there is a project worth offering to arm, in the core's words.</summary>
+    public bool HasArmingOffer => Arming.Offer is not null && ArmingCopy is not null;
 
     /// <summary>The evidence line, stated above the question.</summary>
-    public string ArmingOfferEvidence =>
-        _armingOffer is { } offer
-            ? ArmingOfferCopy.Evidence(offer.ProjectLabel, offer.ContributedCount)
-            : string.Empty;
+    public string ArmingOfferEvidence => ArmingCopy?.Evidence ?? string.Empty;
 
-    public string ArmingOfferQuestion =>
-        _armingOffer is { } offer ? ArmingOfferCopy.Question(offer.ProjectLabel) : string.Empty;
+    public string ArmingOfferQuestion => ArmingCopy?.Question ?? string.Empty;
 
-    public string ArmingOfferConfirm => ArmingOfferCopy.Confirm;
+    /// <summary>What arming does, the card's details (ArmingOfferPopover, MonitorNotices.swift:891-892).</summary>
+    public string ArmingOfferBody => ArmingCopy?.Body ?? string.Empty;
 
-    public string ArmingOfferDecline => ArmingOfferCopy.Decline;
+    public string ArmingOfferConfirm => ArmingCopy?.Confirm ?? string.Empty;
+
+    public string ArmingOfferDecline => ArmingCopy?.Decline ?? string.Empty;
+
+    /// <summary>Enable is pressed once (ArmingOfferMotion.swift:30-33).</summary>
+    public bool ArmingOfferEnableEnabled => !Arming.EnableLocked && !Arming.Leaving;
+
+    public bool ArmingOfferDeclineEnabled => !Arming.DeclineLocked && !Arming.Leaving;
+
+    /// <summary>The core's line after a refused Enable; empty otherwise.</summary>
+    public string ArmingOfferRefusal => Arming.Refusal;
+
+    public bool HasArmingOfferRefusal => Arming.Refusal.Length > 0;
 
     /// <summary>
-    /// The offered project's opaque id, for the two calls the buttons make.
-    /// Empty when there is no offer, which the window treats as "do nothing"
-    /// rather than as a project to act on.
+    /// The offered project's opaque id, for the inspector's demand key.
+    /// Empty when there is no offer.
     /// </summary>
-    public string ArmingOfferProjectId => _armingOffer?.ProjectId ?? string.Empty;
+    public string ArmingOfferProjectId => Arming.Offer?.ProjectId ?? string.Empty;
 
     /// <summary>
-    /// Stores whichever offer the daemon last reported, or clears it.
+    /// Stores whichever offer the daemon last reported, or clears it. The
+    /// card someone pressed stays until its own exit (offerAfterRefresh).
     /// </summary>
-    public void SetArmingOffer(ArmingOffer? offer)
+    public void SetArmingOffer(ArmingOffer? offer) => Arming.OnRefreshed(offer);
+
+    private void RaiseArming()
     {
-        if (Equals(_armingOffer, offer))
-        {
-            return;
-        }
-
-        _armingOffer = offer;
         Raise(nameof(HasArmingOffer));
         Raise(nameof(ArmingOfferEvidence));
         Raise(nameof(ArmingOfferQuestion));
+        Raise(nameof(ArmingOfferBody));
+        Raise(nameof(ArmingOfferConfirm));
+        Raise(nameof(ArmingOfferDecline));
+        Raise(nameof(ArmingOfferEnableEnabled));
+        Raise(nameof(ArmingOfferDeclineEnabled));
+        Raise(nameof(ArmingOfferRefusal));
+        Raise(nameof(HasArmingOfferRefusal));
         Raise(nameof(ArmingOfferProjectId));
     }
 
@@ -663,6 +755,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// working badge and from nothing at all, because those are three
     /// different facts.
     /// </summary>
+    /// <summary>
+    /// The Private AI tab's dot: the Mac's four states through the core's
+    /// menu table (<see cref="PrivateAIDot"/>), no dot without a state label.
+    /// </summary>
+    public DotStatus PrivateInferenceDot => PrivateAIDot.Of(_privateInferenceState);
+
+    /// <summary>
+    /// The dot's text equivalent: the core's sentence for the same state
+    /// (MonitorWindowView.swift:859-862); empty where there is no dot.
+    /// </summary>
+    public string PrivateInferenceDotDescription =>
+        string.IsNullOrEmpty(_privateInferenceState.Label) || _privateInferenceCopy is null
+            ? string.Empty
+            : PrivateInferenceSurface.StateLine(_privateInferenceState, _privateInferenceCopy);
+
     public bool PrivateInferenceNeedsAttention =>
         PrivateInferenceSurface.Tone(_privateInferenceState)
             is PrivateInferenceTone.Attention or PrivateInferenceTone.Refused;
@@ -676,10 +783,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// </summary>
     public event Action<DaemonSettingsSnapshot?>? PrivateInferenceSettingsChanged;
 
-    /// <summary>
-    /// Whether the switch is on, for the one sentence the quit confirmation
-    /// gains while it is: quitting this app stops the listener with it.
-    /// </summary>
+    /// <summary>Whether the switch is on.</summary>
     public bool PrivateInferenceOn => _privateInferenceOn;
 
     public void ReportPrivateInferenceWriteFailure() =>
@@ -690,9 +794,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (Notice == _privateInferenceCopy?.WriteUnconfirmed) Notice = string.Empty;
     }
 
-    /// <summary>The quit confirmation's extra line, or null.</summary>
-    public string? PrivateInferenceQuitDetail =>
-        PrivateInferenceSurface.QuitDetail(_privateInferenceOn, _privateInferenceState, _privateInferenceCopy);
+    /// <summary>Whether quitting would stop Private AI answering model calls.</summary>
+    public bool PrivateInferenceQuitStops =>
+        PrivateInferenceSurface.QuitStops(_privateInferenceOn, _privateInferenceState);
 
     /// <summary>
     /// Takes what the daemon last reported about the switch and the answer.
@@ -722,18 +826,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _missionsShown = missionsShown;
                 Raise(nameof(MissionsShown));
                 Raise(nameof(ShowingMissionDrafts));
-                if (!missionsShown && _pane == MainPane.MissionDrafts)
+                Raise(nameof(ShowingMissions));
+                if (!missionsShown && _pane is MainPane.MissionDrafts or MainPane.Missions)
                 {
-                    SetPane(MainPane.Queue);
+                    // A mission page falls back to Home's overview
+                    // (MonitorNavigation.swift:17-20).
+                    SetPane(MainPane.Home);
                 }
             }
 
             Raise(nameof(CertificateHeldTitle));
             Raise(nameof(CertificateHeldLine));
             _privateInferenceState = PrivateInferenceState.From(settings.PrivateInferenceReport);
-            Raise(nameof(PrivateInferenceQuitDetail));
+            Raise(nameof(PrivateInferenceQuitStops));
             Raise(nameof(PrivateInferenceIsWorking));
             Raise(nameof(PrivateInferenceNeedsAttention));
+            Raise(nameof(PrivateInferenceDot));
+            Raise(nameof(PrivateInferenceDotDescription));
             PrivateInferenceSettingsChanged?.Invoke(settings);
         }
 
@@ -751,7 +860,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _privateInferenceOn = on;
         Raise(nameof(HasPrivateInferenceOffer));
         Raise(nameof(PrivateInferenceOn));
-        Raise(nameof(PrivateInferenceQuitDetail));
+        Raise(nameof(PrivateInferenceQuitStops));
     }
 
     // Approved sessions held because the privacy witness is busy. Drawn from
@@ -829,8 +938,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string StatusText
     {
         get => _statusText;
-        private set => Set(ref _statusText, value);
+        private set
+        {
+            if (Set(ref _statusText, value))
+            {
+                Raise(nameof(HasStatusText));
+            }
+        }
     }
+
+    public bool HasStatusText => StatusText.Length > 0;
 
     public bool IsBusy
     {
@@ -877,6 +994,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// Whether the update banner is on screen. Only ever true for a
     /// confirmed offer -- see <c>UpdateProtocol.ShouldOfferUpdate</c>.
     /// </summary>
+    /// <summary>
+    /// When this app's own update check (at launch or Settings' Check Now)
+    /// last got an answer; Settings > Updates draws its last-check line
+    /// from it.
+    /// </summary>
+    public UpdateCheckClock UpdateChecks { get; } = new();
+
     public bool IsUpdateBannerVisible
     {
         get => _isUpdateBannerVisible;
@@ -933,6 +1057,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// </summary>
     internal void ShowNotice(string line) => Notice = line;
 
+    /// <summary>The notice's X: the line goes, nothing else changes.</summary>
+    internal void ClearNotice() => Notice = string.Empty;
+
     /// <summary>
     /// Whether an approval can still be recalled.
     ///
@@ -943,6 +1070,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// retiring early would take away a recall that still would.
     /// </summary>
     public bool HasUndo => _undoHold is not null;
+
+    /// <summary>The entries the undo card would recall; its stack id holds them (MonitorNotices.swift:655).</summary>
+    public IReadOnlyList<string> UndoEntryIds => _undoEntryIds;
 
     /// <summary>
     /// The submit toast: what was sent, what scrubbing did, what was flagged,
@@ -979,24 +1109,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(decision);
 
-        ClearUndo();
-
         switch (decision.Outcome)
         {
             case PreviewOutcome.Approved when decision.Hold is { } hold
                                               && hold.IsLive(DateTimeOffset.UtcNow):
                 _undoHold = hold;
+                _undoApprovedAt = DateTimeOffset.UtcNow;
                 _undoEntryIds = new[] { entry.EntryId };
                 _undoNoticeLine = hold.Toast.Line;
                 Notice = string.Empty;
                 RaiseUndo();
-                _undoTick.Start();
+                if (_clocksRunning) _undoTick.Start();
                 break;
 
             case PreviewOutcome.Approved:
                 // No hold, or one that had already expired by the time the
                 // response arrived. Saying so is the honest option; a button
                 // that would be refused is not.
+                ClearUndo();
                 Notice = decision.Hold?.Toast.Line
                     ?? PreviewDecision.ApprovalUnconfirmedMessage;
                 break;
@@ -1081,15 +1211,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        ClearUndo();
-
         DaemonResponse response = await _host
             .CallAsync(DaemonProtocol.Methods.Approve, SubmitParams.ForEntry(entry.EntryId))
             .ConfigureAwait(true);
 
         ApplySubmitOutcome(response, new[] { entry.EntryId });
 
-        await RefreshAsync().ConfigureAwait(true);
+        await _refreshGate.RunAsync(RefreshSnapshotAsync, waitForRefresh: true).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -1124,18 +1252,27 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        ClearUndo();
-
         IReadOnlyList<string> candidateEntryIds = Pending
             .Where(entry => entry.ProjectId == projectId)
             .Select(entry => entry.EntryId)
             .ToList();
 
-        DaemonResponse response = await _host
-            .CallAsync(
-                DaemonProtocol.Methods.Approve,
-                SubmitParams.ForProject(projectId, outcome))
-            .ConfigureAwait(true);
+        _submittingFolder = projectId;
+        Raise(nameof(Demand));
+        DaemonResponse response;
+        try
+        {
+            response = await _host
+                .CallAsync(
+                    DaemonProtocol.Methods.Approve,
+                    SubmitParams.ForProject(projectId, outcome))
+                .ConfigureAwait(true);
+        }
+        finally
+        {
+            _submittingFolder = null;
+            Raise(nameof(Demand));
+        }
 
         ApplySubmitOutcome(response, candidateEntryIds);
 
@@ -1238,13 +1375,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 CultureInfo.CurrentCulture, "{0} {1}", hold.Toast.Line, withheld)
             : hold.Toast.Line;
 
-        if (hold.Toast.OfferUndo && hold.IsLive(DateTimeOffset.UtcNow))
+        // Only a confirmed approval supersedes the previous Undo.
+        if (hold.Approved == 0)
+        {
+            return;
+        }
+
+        if (hold.IsLive(DateTimeOffset.UtcNow))
         {
             _undoHold = hold;
+            _undoApprovedAt = DateTimeOffset.UtcNow;
             _undoEntryIds = hold.ApprovedEntryIds(candidateEntryIds);
             _undoNoticeLine = hold.Toast.Line;
             RaiseUndo();
-            _undoTick.Start();
+            if (_clocksRunning) _undoTick.Start();
+        }
+        else
+        {
+            ClearUndo();
         }
     }
 
@@ -1361,7 +1509,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void DismissUndo()
     {
         ClearUndo();
-        Notice = ApprovedNoUndo;
+        if (!HasNotice)
+        {
+            Notice = ApprovedNoUndo;
+        }
     }
 
     private void OnUndoTick()
@@ -1385,17 +1536,65 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         _undoTick.Stop();
         _undoHold = null;
+        _undoApprovedAt = null;
         _undoEntryIds = Array.Empty<string>();
         _undoNoticeLine = string.Empty;
         RaiseUndo();
     }
 
+    /// <summary>
+    /// What in this window asks for the inspector now
+    /// (<see cref="TraceCommons.Interop.Shell.InspectorDemand"/>): the
+    /// approval held open for undoing and when it was made, and the folder
+    /// whose Submit all is in flight. Contributed, kept and folder-undo have
+    /// no source in this shell until the Traces tree (W3).
+    /// </summary>
+    public TraceCommons.Interop.Shell.DemandSources Demand => new(
+        ApprovalUndo: _undoHold is null ? null : _undoEntryIds,
+        ApprovedAt: _undoHold is null ? null : _undoApprovedAt,
+        SubmittingFolder: _submittingFolder);
+
+    /// <summary>
+    /// Stops or restarts this window's own clock, the undo countdown, while
+    /// the window is hidden to the tray or minimised. The hold is the
+    /// daemon's deadline, so restarting re-reads it at once rather than
+    /// resuming a count.
+    /// </summary>
+    public void SetClocksRunning(bool running)
+    {
+        if (_clocksRunning == running)
+        {
+            return;
+        }
+
+        _clocksRunning = running;
+        if (!running)
+        {
+            _undoTick.Stop();
+            return;
+        }
+
+        if (_undoHold is not null)
+        {
+            OnUndoTick();
+            if (_undoHold is not null)
+            {
+                _undoTick.Start();
+            }
+        }
+    }
+
     private void RaiseUndo()
     {
+        Raise(nameof(Demand));
         Raise(nameof(HasUndo));
         Raise(nameof(UndoHeadline));
         Raise(nameof(UndoButtonText));
     }
+
+    /// <summary>The line for a daemon that did not start: its refusal, or a state directory or core library that could not be used.</summary>
+    private static string StartFailedLine() =>
+        $"Could not start. Another {MonitorWords.AppName} instance may already be running.";
 
     /// <summary>
     /// Starts the daemon and loads the first queue snapshot.
@@ -1421,7 +1620,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (TcException exception) when (exception.IsRootsNotDeclared)
         {
             NeedsSessionRoots = true;
-            StatusText = "Near.ai is not watching anything yet.";
+            StatusText = MonitorWords.AppName + " is not watching anything yet.";
             return;
         }
         catch (TcException)
@@ -1429,7 +1628,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
             // Deliberately not interpolating the exception message. It is a
             // fixed ABI label, but the UI string is more useful for saying
             // what to do about it.
-            StatusText = "Could not start. Another Near.ai instance may already be running.";
+            StatusText = StartFailedLine();
+            return;
+        }
+        catch (Exception exception)
+        {
+            // Not the daemon's own refusal: the state directory could not be
+            // made (IOException, UnauthorizedAccessException) or the core
+            // library could not be loaded (DllNotFoundException,
+            // EntryPointNotFoundException, BadImageFormatException). These
+            // reach here from async void click handlers, where an escaped
+            // exception ends the process. Same line, the one the person can
+            // act on; the type goes to the crash log, never its message.
+            CrashGuard.Log.Record("daemon-start", exception);
+            StatusText = ShellFailureCopy.DaemonStartFailed ?? StartFailedLine();
             return;
         }
 
@@ -1538,10 +1750,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _decisionsOwed = status.IsError ? null : status.ResultAs<DaemonStatus>()?.DecisionsOwed;
             RaiseShield();
 
-            // DRAFT, NEEDS APPROVAL (2026-11-04).
-            StatusText = status.IsError
-                ? "Status unavailable"
-                : DescribeQueue(Pending.Count);
+            // The Traces badge already shows the waiting count.
+            StatusText = status.IsError ? "Status unavailable" : string.Empty;
 
             // The banner comes out of the status read this method already
             // makes. An error frame leaves the previous banner rather than
@@ -1551,6 +1761,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
             // seeing until something says otherwise.
             if (!status.IsError && status.ResultAs<DaemonStatus>() is { } parsedStatus)
             {
+                // A status naming another account is a boundary: replies to
+                // consent presses made before it are not applied (L2).
+                if (_host.Account.Observe(parsedStatus.AccountScope))
+                {
+                    Arming.AccountBoundary();
+                }
+
                 SetPaused(parsedStatus.Paused);
                 // The witness banner first: SetHealth steps the bare
                 // witness-saturated line aside for it, so it has to see this
@@ -1605,7 +1822,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
+        // One check at a time: Check Now is off while one is out (W17 review F3).
+        if (!UpdateChecks.TryBegin())
+        {
+            return;
+        }
+
+        // CheckAsync turns every failure into an answer, so the check always ends.
         TcUpdateAvailability availability = await _updater.CheckAsync().ConfigureAwait(true);
+        UpdateChecks.Record(availability, DateTimeOffset.UtcNow);
         if (!UpdateProtocol.ShouldOfferUpdate(availability))
         {
             IsUpdateBannerVisible = false;
@@ -1671,8 +1896,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void ReportAlreadyRunning(bool withInvite)
     {
         StatusText = withInvite
-            ? "Near.ai is already running. Open that window and paste your invite there."
-            : "Near.ai is already running. Use the window that is already open.";
+            ? MonitorWords.AppName + " is already running. Open that window and paste your invite there."
+            : MonitorWords.AppName + " is already running. Use the window that is already open.";
     }
 
     /// <summary>
@@ -1892,13 +2117,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Raise(nameof(IsWatching));
     }
 
-    private static string DescribeQueue(int count) => count switch
-    {
-        0 => "No traces waiting for review.",
-        1 => "1 trace waiting for review.",
-        _ => $"{count} traces waiting for review.",
-    };
-
     /// <summary>
     /// Rewrites the collection in place.
     ///
@@ -2106,12 +2324,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
         // async void because this is an event handler, which is the one place
         // it is correct. Exceptions are contained by RefreshAsync's own
         // handling of error frames; nothing it calls throws on a daemon error.
-        await RefreshAsync().ConfigureAwait(true);
+        // CoalescingRefresh does rethrow a refresh that failed, though, and an
+        // exception out of an async void ends the process: caught here.
+        try
+        {
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            CrashGuard.Log.Record("queue-changed", exception);
+        }
     }
 
     private async void OnStatusChanged()
     {
-        await RefreshAsync().ConfigureAwait(true);
+        try
+        {
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            CrashGuard.Log.Record("status-changed", exception);
+        }
     }
 
     private void OnLagged(int skipped)

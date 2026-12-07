@@ -286,6 +286,8 @@
                                     Padding="16,14"
                                     Margin="0,0,0,12"
                                     Tag="{x:Bind}"
+                                    AutomationProperties.AutomationId="HistoryFolderRow"
+                                    AutomationProperties.Name="{x:Bind ProjectLabel}"
                                     Click="OnOpenHistoryFolder">
                                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
                                     <StackPanel Grid.Column="0" Spacing="2">
@@ -347,6 +349,22 @@
                               Visibility="{x:Bind ViewModel.IsInHistoryFolder, Mode=OneWay}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:HistoryRecordViewModel">
+                            <!--
+                                W21: a row opens its detail in the inspector, as
+                                the Mac's History row does (HistoryInspector.swift).
+                                A ContentControl, so the row is a tab stop named by
+                                its visible title; Enter or Space opens it too. The
+                                Withdraw button inside handles its own press, so a
+                                press on it never opens the row.
+                            -->
+                            <ContentControl IsTabStop="True"
+                                            AutomationProperties.AutomationId="HistoryRecordRow"
+                                            UseSystemFocusVisuals="True"
+                                            HorizontalContentAlignment="Stretch"
+                                            Tag="{x:Bind}"
+                                            AutomationProperties.Name="{x:Bind ProjectLabel}"
+                                            Tapped="OnRecordTapped"
+                                            KeyDown="OnRecordKeyDown">
                             <Border Margin="0,0,0,12"
                                     Padding="16,14"
                                     Background="{ThemeResource TcSurfaceCardBrush}"
@@ -365,63 +383,31 @@
                                                    Style="{StaticResource TcCaptionSmallTextStyle}"
                                                    VerticalAlignment="Center" />
 
-                                        <!-- Four chips rather than one tinted
-                                             chip, because the four states are
-                                             drawn from four exclusive flags and
-                                             a status this build has never heard
-                                             of has to land in the neutral one
-                                             rather than in no chip at all. A
-                                             record with no chip would read as a
-                                             record with no state.
-
-                                             The withdrawn chip is toned as the
-                                             contributor's own act. It is never
-                                             drawn as a failure, and the record
-                                             is never dropped from this list. -->
-                                        <Border Grid.Column="2"
-                                                Visibility="{x:Bind IsAccepted}"
-                                                BorderBrush="{ThemeResource TcGreenChipBorderBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="{StaticResource TcPillCornerRadius}"
-                                                Padding="8,2"
-                                                VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind StatusWord}"
-                                                       Style="{StaticResource TcMonoChipTextStyle}"
-                                                       Foreground="{ThemeResource TcGreenTextBrush}" />
-                                        </Border>
-                                        <Border Grid.Column="2"
-                                                Visibility="{x:Bind IsHeld}"
-                                                BorderBrush="{ThemeResource TcGoldAttentionBorderBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="{StaticResource TcPillCornerRadius}"
-                                                Padding="8,2"
-                                                VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind StatusWord}"
-                                                       Style="{StaticResource TcMonoChipTextStyle}"
-                                                       Foreground="{ThemeResource TcGoldTextBrush}" />
-                                        </Border>
-                                        <Border Grid.Column="2"
-                                                Visibility="{x:Bind IsWithdrawn}"
-                                                BorderBrush="{ThemeResource TcHairlineBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="{StaticResource TcPillCornerRadius}"
-                                                Padding="8,2"
-                                                VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind StatusWord}"
-                                                       Style="{StaticResource TcMonoChipTextStyle}"
-                                                       Foreground="{ThemeResource TcCoralTextBrush}" />
-                                        </Border>
-                                        <Border Grid.Column="2"
-                                                Visibility="{x:Bind IsWaiting}"
-                                                BorderBrush="{ThemeResource TcHairlineBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="{StaticResource TcPillCornerRadius}"
-                                                Padding="8,2"
-                                                VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind StatusWord}"
-                                                       Style="{StaticResource TcMonoChipTextStyle}"
-                                                       Foreground="{ThemeResource TcInkTertiaryBrush}" />
-                                        </Border>
+                                        <!-- Unknown states use the neutral label. -->
+                                        <TextBlock Grid.Column="2"
+                                                   Visibility="{x:Bind IsAccepted}"
+                                                   Text="{x:Bind StatusWord}"
+                                                   Style="{StaticResource TcMonoChipTextStyle}"
+                                                   Foreground="{ThemeResource TcGreenTextBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2"
+                                                   Visibility="{x:Bind IsHeld}"
+                                                   Text="{x:Bind StatusWord}"
+                                                   Style="{StaticResource TcMonoChipTextStyle}"
+                                                   Foreground="{ThemeResource TcGoldTextBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2"
+                                                   Visibility="{x:Bind IsWithdrawn}"
+                                                   Text="{x:Bind StatusWord}"
+                                                   Style="{StaticResource TcMonoChipTextStyle}"
+                                                   Foreground="{ThemeResource TcCoralTextBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2"
+                                                   Visibility="{x:Bind IsWaiting}"
+                                                   Text="{x:Bind StatusWord}"
+                                                   Style="{StaticResource TcMonoChipTextStyle}"
+                                                   Foreground="{ThemeResource TcInkTertiaryBrush}"
+                                                   VerticalAlignment="Center" />
                                     </Grid>
 
                                     <!-- The server's own prose, verbatim.
@@ -491,6 +477,7 @@
                                                TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
+                            </ContentControl>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>

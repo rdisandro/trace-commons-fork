@@ -1,11 +1,56 @@
+using System;
+using System.IO;
 using System.Linq;
 using TraceCommons.Interop;
+using TraceCommons.Interop.Shell;
 using Xunit;
 
 namespace TraceCommons.Interop.Tests;
 
 public sealed class ManagedSessionsTests
 {
+    [Fact]
+    public void SignInCardWrapsItsLaunchAndInstallButtons()
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "shell-source",
+            "TraceCommons.App", "Controls", "ManagedSessionsView.cs.txt");
+        string source = File.ReadAllText(path);
+        int start = source.IndexOf("private void RenderSignIn()", StringComparison.Ordinal);
+        int end = source.IndexOf("private Button ToolButton(", start, StringComparison.Ordinal);
+        string signIn = source[start..end];
+
+        Assert.Contains("var actions = new FlowPanel", signIn);
+        Assert.Contains("actions.Children.Add(ToolButton(tool, key))", signIn);
+        Assert.Contains("actions.Children.Add(InstallButton(tool, withName: true))", signIn);
+        Assert.Contains("actions.PreferredRowBreak = 2", signIn);
+    }
+
+    [Theory]
+    [InlineData(445, 0)]
+    [InlineData(410, 2)]
+    [InlineData(221, 2)]
+    [InlineData(220, 0)]
+    public void TheFourToolButtonsUseBalancedRowsWhenBothPairsFit(double availableWidth, int expectedBreak)
+    {
+        double[] widths = [124, 84, 110, 103];
+        Assert.Equal(expectedBreak, FlowRows.PreferredBreak(widths, availableWidth, spacing: 8, after: 2));
+    }
+
+    [Fact]
+    public void SavedAccountsUseDaemonDefaultsAndLocalizedAuthenticationStates()
+    {
+        var snapshot = ManagedSnapshot.Parse("""
+        {"revision":1,"accounts":[{"id":"a","tool":"claude","connection":"subscription","label":"Work","auth_state":"ready"},{"id":"b","tool":"claude","connection":"api_key","label":"Personal","auth_state":"future"}],"defaults":[{"account_id":"a","tool":"claude","connection":"subscription","generation":1}],"sessions":[],"generations":{},"capabilities":{"terminal_launch":true},"copy":{"auth_ready":"Ready","auth_future":"Unexpected"}}
+        """)!;
+
+        Assert.True(snapshot.OffersSavedAccountLaunch);
+        Assert.True(snapshot.IsDefault(snapshot.Accounts[0]));
+        Assert.False(snapshot.IsDefault(snapshot.Accounts[1]));
+        Assert.Equal("Ready", snapshot.AuthenticationLabel(snapshot.Accounts[0]));
+        Assert.Empty(snapshot.AuthenticationLabel(snapshot.Accounts[1]));
+        Assert.False((snapshot with { Capabilities = snapshot.Capabilities with { TerminalLaunch = false } }).OffersSavedAccountLaunch);
+    }
+
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
@@ -52,6 +97,40 @@ public sealed class ManagedSessionsTests
         var session = new ManagedSession("s", "claude", "subscription", "a", "Personal", "Project", "future", "coding");
         Assert.True(session.HoldsAccount);
         Assert.False((session with { State = "exited" }).HoldsAccount);
+    }
+
+    [Theory]
+    [InlineData("running", true, true, false, false, false, null, "Show,Stop", false)]
+    [InlineData("running", false, true, false, false, false, null, "Stop", false)]
+    [InlineData("starting", true, true, false, false, false, null, "", false)]
+    [InlineData("unknown", false, false, false, false, true, "Dismiss", "", false)]
+    [InlineData("exited", false, false, true, true, false, "Resume", "StartAgain,CopyResumeCommand", true)]
+    [InlineData("failed", false, false, false, true, false, "Resume", "CopyResumeCommand", true)]
+    [InlineData("failed", false, false, true, false, false, "StartAgain", "", true)]
+    [InlineData("exited", false, false, false, false, false, "Dismiss", "", false)]
+    public void SessionActionsFollowTheDaemon(
+        string state, bool focus, bool stop, bool start, bool resume, bool dismiss, string? primary, string menu,
+        bool secondaryDismiss)
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            revision = 1,
+            accounts = System.Array.Empty<object>(),
+            sessions = new[] { new
+            {
+                id = "s", tool = "claude", connection = "near_ai", account_id = "a",
+                account_label = "Work", project_label = "Project", state, purpose = "coding",
+                can_focus = focus, can_stop = stop, can_start_again = start, can_resume = resume, can_dismiss = dismiss,
+            } },
+            generations = new { },
+            capabilities = new { terminal_launch = true, resume = true },
+            copy = new { },
+        });
+        var snapshot = ManagedSnapshot.Parse(json)!;
+        var actions = ManagedSessionActions.For(Assert.Single(snapshot.Sessions), snapshot.Capabilities, configDirectoryKnown: true);
+        Assert.Equal(primary, actions.Primary?.ToString());
+        Assert.Equal(menu, string.Join(",", actions.Menu));
+        Assert.Equal(secondaryDismiss, actions.HasSecondaryDismiss);
     }
 
     [Fact]

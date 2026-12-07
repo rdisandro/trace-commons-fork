@@ -55,12 +55,12 @@ final class ShellWordingTests: XCTestCase {
         // Lowered from 20: the label sentences moved to the core (`tc_health_copy_json`).
         // Lowered from 10 at R15: `QueueStateCopy` (8 sentences, no caller) was
         // deleted; the 2 left are the on-hold fallback's.
-        "TraceCommonsApp/HealthCopy.swift": 2,
+        "TraceCommonsApp/HealthCopy.swift": 1,
         // Lowered from 2: the digest posts the core's `digest_due.text`
         // unchanged, and its buttons are the core's; the counts' fallback
         // for a daemon that sends no text is what is left.
         "TraceCommonsApp/Notifier.swift": 1,
-        "TraceCommonsApp/SelfTest.swift": 14,
+        "TraceCommonsApp/SelfTest.swift": 13,
 
         // The SwiftUI views, which carry their own labels and help text.
         // R15 deleted ActionMessageBanner.swift (2: its dismiss word moved to
@@ -113,7 +113,6 @@ final class ShellWordingTests: XCTestCase {
         // K3 (#1173): the copy tables that used to be written here.
         "TCBridge/TCCoreCopy.swift",
         "TCShellCore/AutomaticGrantCopy.swift",
-        "TCShellCore/PrivacyScanCopy.swift",
         "TCShellCore/ProjectArmingCopy.swift",
         "TCShellCore/ProjectIgnoreCopy.swift",
         "TCShellCore/QuitPrompt.swift",
@@ -127,8 +126,19 @@ final class ShellWordingTests: XCTestCase {
         "TCShellCore/ReadGate.swift",
         "TCShellCore/RoutingCopy.swift",
         "TCShellCore/RoutingSurface.swift",
+        "TCShellCore/ChatCopy.swift",
         "TraceCommonsApp/SkillLearningModels.swift",
         "TraceCommonsApp/Views/SkillLearningView.swift",
+        "TraceCommonsApp/Views/Chat/ChatWords.swift",
+        "TraceCommonsApp/Views/Chat/ChatStore.swift",
+        "TraceCommonsApp/Views/Chat/ChatWindowView.swift",
+        "TraceCommonsApp/Views/Chat/ChatSidebarView.swift",
+        "TraceCommonsApp/Views/Chat/ChatTopBarView.swift",
+        "TraceCommonsApp/Views/Chat/ChatModelPickerView.swift",
+        "TraceCommonsApp/Views/Chat/ChatEmptyStateView.swift",
+        "TraceCommonsApp/Views/Chat/ChatThreadView.swift",
+        "TraceCommonsApp/Views/Chat/AttestationReceiptDrawer.swift",
+        "TraceCommonsApp/Views/Chat/ChatComposerView.swift",
     ]
 
     /// Words a sentence has and an identifier, a wire key, a symbol name or

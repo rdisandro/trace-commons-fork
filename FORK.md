@@ -21,6 +21,8 @@ Fork-only files, never in a `ux/` branch:
 
 - `.github/CODEOWNERS`
 - `FORK.md`
+- `design/CONVENTIONS.md` and `design/DECISIONS.md`: where the design sources
+  of truth are, and the log of design decisions made in this fork
 
 Merged here and still open upstream: #2005, which includes #1997.
 

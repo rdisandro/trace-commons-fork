@@ -1,0 +1,31 @@
+# Design conventions
+
+Fork-only (see `FORK.md`). This file says where the design sources of truth
+are in this repository, and holds taste rules once Ron has confirmed their
+wording. No rule is recorded here yet: do not add one from memory.
+
+## Where things live
+
+- **Tokens.** `design-tokens/glass.tokens.json` is the only source of colour,
+  type, spacing, radius, size, opacity and motion values. Change it there,
+  then run `python3 scripts/design-tokens/generate.py`; CI runs it with
+  `--check`. Never write a value that is not in the tokens.
+- **Product text.** `docs/ui-copy-guide.md`. No new notice without explicit
+  approval (rule 9).
+- **Rulings already made.** `macos/Tests/TraceCommonsAppTests/DesignRulings*Tests.swift`
+  pin them, and the code carries a dated comment beside each (for example
+  "Ron, 2026-11-09" or "owner, 2026-10-22").
+- **Decisions from 2026-12-07 on.** `design/DECISIONS.md`.
+- **Parity.** Native macOS is the lead client; GTK, Windows and Tauri match
+  it (`CLAUDE.md`).
+- **Design notes and references.** `docs/design/`.
+
+## Where the fork differs from upstream
+
+Kept on purpose through every upstream merge; each has a line in
+`design/DECISIONS.md`:
+
+- Tabs lift on a held press (`macos/Sources/TCDesign/Components/Navigation.swift`,
+  `macos/Tests/TraceCommonsAppTests/TabOrderTests.swift`).
+- The flow map's wrapped dash phase
+  (`macos/Sources/TraceCommonsApp/Views/Monitor/FlowMapView.swift`).

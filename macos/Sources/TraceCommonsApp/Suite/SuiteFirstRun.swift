@@ -15,7 +15,9 @@ import TCShellCore
 
 enum SuiteFirstRunWords {
     static let welcomeTitle = "Welcome to NEAR AI"
-    static let welcomeBody = "Private AI solutions that put you in control of your data."
+    /// The Gateway's welcome line, read from the core as its own first run
+    /// reads it.
+    static var welcomeBody: String { TermsWords.table?.welcome.body ?? "" }
     static let next = "Continue"
     static let back = "Back"
     static let skip = "Skip"

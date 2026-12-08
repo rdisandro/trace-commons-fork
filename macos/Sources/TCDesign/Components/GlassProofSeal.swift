@@ -157,8 +157,8 @@ public struct GlassProofSeal: View {
     /// The waiting state: an arc that turns once every `motion.spin`, and
     /// rests under Reduce Motion.
     private func spinner(_ path: Path, in box: CGFloat, width: CGFloat) -> some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
-            let turns = timeline.date.timeIntervalSinceReferenceDate / GlassTokens.Motion.spin
+        GlassAnimationTimeline(minimumInterval: 1 / 60, paused: reduceMotion) { date in
+            let turns = date.timeIntervalSinceReferenceDate / GlassTokens.Motion.spin
             mark(path, in: box, width: width, color: GlassColor.textSecondary)
                 .rotationEffect(reduceMotion ? .zero : .degrees(turns.truncatingRemainder(dividingBy: 1) * 360))
         }

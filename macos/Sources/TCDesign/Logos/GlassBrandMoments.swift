@@ -26,11 +26,12 @@ public struct GlassThinkingMark: View {
             if reduceMotion {
                 GlassNearMark()
             } else {
-                TimelineView(.animation) { timeline in
+                // The shared clock: it slows out of focus and stops unseen.
+                GlassAnimationTimeline(minimumInterval: 1 / 60) { date in
                     Canvas { context, canvasSize in
                         Self.draw(
                             in: &context, size: canvasSize, mark: size,
-                            at: timeline.date.timeIntervalSinceReferenceDate)
+                            at: date.timeIntervalSinceReferenceDate)
                     }
                     // Room for the turn and the beat.
                     .frame(width: size * Art.canvas, height: size * Art.canvas)
@@ -136,8 +137,9 @@ public struct GlassComposerGlow: View {
             } else if reduceMotion {
                 row(at: 0)
             } else {
-                TimelineView(.animation) { timeline in
-                    row(at: timeline.date.timeIntervalSinceReferenceDate)
+                // The lights move over seconds; 30 frames a second is enough.
+                GlassAnimationTimeline(minimumInterval: 1 / 30) { date in
+                    row(at: date.timeIntervalSinceReferenceDate)
                 }
             }
         }

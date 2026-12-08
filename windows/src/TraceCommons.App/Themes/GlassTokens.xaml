@@ -363,7 +363,7 @@
     <x:Double x:Key="TcGlassSizeChatGlowHaloMidStop">0.45</x:Double>
     <x:Double x:Key="TcGlassSizeChatGlowClearStop">0.7</x:Double>
     <x:Double x:Key="TcGlassSizeProofSeal">20</x:Double>
-    <x:Double x:Key="TcGlassSizeProofSealLarge">44</x:Double>
+    <x:Double x:Key="TcGlassSizeProofSealLarge">56</x:Double>
 
     <!-- Opacities. -->
     <x:Double x:Key="TcGlassOpacityDisabled">0.45</x:Double>

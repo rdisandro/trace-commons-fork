@@ -302,10 +302,14 @@ private enum Art {
 public struct GlassProofTag: View {
     private let word: String
     private let status: GlassProofSeal.Status
+    private let isProminent: Bool
 
-    public init(_ word: String, status: GlassProofSeal.Status) {
+    /// `isProminent` is the top bar's pill: the seal at
+    /// `GlassTokens.Size.proofSeal` in a pill as tall as a large control.
+    public init(_ word: String, status: GlassProofSeal.Status, isProminent: Bool = false) {
         self.word = word
         self.status = status
+        self.isProminent = isProminent
     }
 
     public var body: some View {
@@ -316,7 +320,7 @@ public struct GlassProofTag: View {
         case .checking, .none: (GlassTokens.Color.tintNeutral.color, GlassColor.textSecondary)
         }
         HStack(spacing: GlassTokens.Space.s3) {
-            GlassProofSeal(status, size: GlassTokens.Size.glyph)
+            GlassProofSeal(status, size: isProminent ? GlassTokens.Size.proofSeal : GlassTokens.Size.glyph)
             Text(word)
                 .glassType(GlassTokens.TypeScale.label)
                 .lineLimit(1)
@@ -324,7 +328,7 @@ public struct GlassProofTag: View {
         .foregroundStyle(ink)
         .padding(.leading, GlassTokens.Space.s2)
         .padding(.trailing, GlassTokens.Space.s5)
-        .frame(minHeight: GlassTokens.Size.submitPill)
+        .frame(minHeight: isProminent ? GlassTokens.Size.controlLarge : GlassTokens.Size.submitPill)
         .background(Capsule().fill(fill))
         // A failed check shares its hue with an outside call; the outline
         // keeps them apart, as on GlassTag.

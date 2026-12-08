@@ -105,7 +105,7 @@ struct ChatProofTag: View {
             // An outside call has no proof to seal; it keeps its red tag.
             GlassTag(proof.word, tone: .outside)
         } else {
-            GlassProofTag(showsTitle ? proof.title : proof.word, status: proof.seal)
+            GlassProofTag(showsTitle ? proof.title : proof.word, status: proof.seal, isProminent: showsTitle)
         }
     }
 }

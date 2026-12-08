@@ -397,7 +397,7 @@
     "chatGlowHaloMidStop": 0.45,
     "chatGlowClearStop": 0.7,
     "proofSeal": 20,
-    "proofSealLarge": 44
+    "proofSealLarge": 56
   },
   "opacity": {
     "disabled": 0.45,

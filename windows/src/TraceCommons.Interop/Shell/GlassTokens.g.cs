@@ -103,7 +103,7 @@ public static partial class GlassTokens
         public const double ChatGlowHaloMidStop = 0.45;
         public const double ChatGlowClearStop = 0.7;
         public const double ProofSeal = 20.0;
-        public const double ProofSealLarge = 44.0;
+        public const double ProofSealLarge = 56.0;
     }
 
     public static class Radius

@@ -652,7 +652,7 @@ public enum GlassTokens {
         public static let chatGlowHaloMidStop: CGFloat = 0.45
         public static let chatGlowClearStop: CGFloat = 0.7
         public static let proofSeal: CGFloat = 20
-        public static let proofSealLarge: CGFloat = 44
+        public static let proofSealLarge: CGFloat = 56
 
         /// Every size token by its JSON name.
         public static let all: [String: CGFloat] = [

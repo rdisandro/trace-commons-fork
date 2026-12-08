@@ -7,7 +7,9 @@ import TCShellCore
 ///
 /// Floating `.glassWindow()` layout: collapsible 256pt sidebar + `paneGap` +
 /// main Chat `GlassPane` + 340pt trailing `AttestationReceiptDrawer`, with
-/// `.glassModalHost()` and `.modifier(TermsHoldPresenter())`.
+/// `.glassModalHost()` and `.modifier(TermsHoldPresenter())`. In the Chat
+/// app the sidebar has no gap and no pane of its own: it comes out from
+/// under the chat pane (`ChatSidebarBacking`).
 struct ChatWindowView: View {
     let navigation: MainWindowNavigation
 
@@ -79,7 +81,7 @@ struct ChatWindowView: View {
     }
 
     var body: some View {
-        HStack(spacing: GlassTokens.Space.paneGap) {
+        HStack(spacing: 0) {
             if showsSidebar {
                 ChatSidebarView(
                     store: store,
@@ -100,9 +102,14 @@ struct ChatWindowView: View {
                         OpenMonitor.request(destination)
                     },
                     onOpenSettings: openSettingsWindow)
+                    // The Chat app's sidebar meets the chat pane and runs
+                    // under it (Ron, 2026-12-08); the Gateway's floats
+                    // beside it with the pane gap.
+                    .padding(.trailing, AppRole.current == .chat ? 0 : GlassTokens.Space.paneGap)
                     .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
 
+            // Drawn after the sidebar, so it lies over the sidebar's backing.
             mainChatPane
 
             if store.inspectedReceiptMessageId != nil {
@@ -112,6 +119,7 @@ struct ChatWindowView: View {
                     isLoading: store.receiptLoading,
                     onClose: { closeReceiptDrawer() },
                     onOpenLedger: { OpenMonitor.request(.inference) })
+                    .padding(.leading, GlassTokens.Space.paneGap)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
@@ -192,8 +200,17 @@ struct ChatWindowView: View {
 
     // MARK: Main chat pane
 
+    /// The chat pane's edge. In the Chat app (Ron, 2026-12-08) the pane is
+    /// sunk into the surface the sidebar is part of: the sidebar stays flat
+    /// up to the seam and the edge drops away into the pane, so the pane
+    /// casts no shadow, only the sunken edge. The Gateway's is the plain
+    /// pane edge.
+    private var chatPaneEdge: [GlassShadow]? {
+        AppRole.current == .chat ? GlassTokens.Shadow.chatPaneRidge : nil
+    }
+
     private var mainChatPane: some View {
-        GlassPane(padding: 0) {
+        GlassPane(padding: 0, edge: chatPaneEdge) {
             VStack(spacing: 0) {
                 ChatTopBarView(
                     showsSidebar: showsSidebar,

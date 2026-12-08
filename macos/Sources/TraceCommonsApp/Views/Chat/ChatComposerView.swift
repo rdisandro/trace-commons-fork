@@ -9,12 +9,15 @@ import UniformTypeIdentifiers
 /// `Shift+Return` newline), local UTF-8 attachment picker (`NSOpenPanel`),
 /// `Tools` launcher menu, opt-in `Collect trace` toggle (off by default,
 /// disabled in Temporary / pre-onboarding), inline sign-in / add-funds recovery,
-/// and the 1-line Rust tier disclosure beneath.
+/// and the 1-line Rust tier disclosure beneath. In the Chat app the
+/// `Collect trace` toggle is in the composer's settings menu instead.
 struct ChatComposerView: View {
     @EnvironmentObject private var model: AppModel
     @Bindable var store: ChatStore
     let isDisabledByCore: Bool
     let onLaunchTool: (String) -> Void
+
+    @State private var settingsOpen = false
 
     private static let toolSlugs = ["claude", "codex", "opencode"]
 
@@ -240,22 +243,21 @@ struct ChatComposerView: View {
             .accessibilityLabel(ChatWords.toolsAccessibility)
             }
 
-            Toggle(
-                ChatWords.collectTrace,
-                isOn: Binding(
-                    get: { store.isCollectTraceOn },
-                    set: { next in Task { await store.setCollectTrace(next) } })
-            )
-            .toggleStyle(GlassToggleStyle(.standard))
-            .glassType(GlassTokens.TypeScale.caption)
-            .foregroundStyle(GlassColor.textSecondary)
-            .disabled(collectTraceDisabled)
-            .accessibilityLabel(ChatWords.collectTraceAccessibility)
-            .helpIfAny(store.isTemporaryActive ? ChatWords.collectTraceDisabledTemporaryHint : ChatWords.collectTraceHint)
+            if AppRole.current == .chat {
+                composerSettingsButton
+            } else {
+                collectTraceToggle
+                    .glassType(GlassTokens.TypeScale.caption)
+                    .foregroundStyle(GlassColor.textSecondary)
+            }
 
             Spacer(minLength: GlassTokens.Space.s3)
 
-            GlassStatusDot(ChatTierTone.dotStatus(tier: store.activeTier), size: GlassTokens.Size.dot)
+            // The model's tier dot. Not in the Chat app (Ron, 2026-12-08):
+            // its model picker, beside Attach, already leads with it.
+            if AppRole.current != .chat {
+                GlassStatusDot(ChatTierTone.dotStatus(tier: store.activeTier), size: GlassTokens.Size.dot)
+            }
 
             if store.isStreaming {
                 Button(action: { Task { await store.stopStreaming() } }) {
@@ -287,6 +289,43 @@ struct ChatComposerView: View {
                 .accessibilityLabel(ChatWords.sendAccessibility)
             }
         }
+    }
+
+    /// Collect trace, off by default. Its tooltip says what it does, or why
+    /// a temporary chat cannot.
+    private var collectTraceToggle: some View {
+        Toggle(
+            ChatWords.collectTrace,
+            isOn: Binding(
+                get: { store.isCollectTraceOn },
+                set: { next in Task { await store.setCollectTrace(next) } })
+        )
+        .toggleStyle(GlassToggleStyle(.standard))
+        .disabled(collectTraceDisabled)
+        .accessibilityLabel(ChatWords.collectTraceAccessibility)
+        .helpIfAny(store.isTemporaryActive ? ChatWords.collectTraceDisabledTemporaryHint : ChatWords.collectTraceHint)
+    }
+
+    /// The Chat app's composer settings (Ron, 2026-12-08): Collect trace
+    /// sits in this menu rather than in the row, which keeps room for the
+    /// model's name. Named with the core's "Settings"; the sliders, not the
+    /// gear, which opens the Settings window from the sidebar.
+    private var composerSettingsButton: some View {
+        GlassRoundButton(
+            MonitorWords.table?.settingsTitle ?? "",
+            systemImage: "slider.horizontal.3",
+            action: { settingsOpen.toggle() })
+            // Above the button: the composer is at the window's foot. The
+            // system's own popover, with no glass card inside it (Ron,
+            // 2026-12-08), so the label takes the system's text colour; the
+            // popover closes itself on Escape.
+            .popover(isPresented: $settingsOpen, arrowEdge: .top) {
+                collectTraceToggle
+                    .glassType(GlassTokens.TypeScale.label)
+                    .foregroundStyle(.primary)
+                    .padding(GlassTokens.Space.s5)
+                    .fixedSize()
+            }
     }
 
     private func pickAttachment() {

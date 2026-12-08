@@ -49,20 +49,36 @@ struct ChatSidebarView: View {
     }
 
     var body: some View {
-        GlassPane(padding: GlassTokens.Space.s5) {
-            VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
-                headerRow
-                newChatButton
-                searchField
-                threadList
-                // The standalone Chat app has no Monitor to launch (fork).
-                if AppRole.current != .chat { monitorLauncherCard }
-                GlassHairline(GlassTokens.Color.rule.color)
-                accountFooter
+        if AppRole.current == .chat {
+            // Ron, 2026-12-08: in the Chat app the sidebar is one piece with
+            // the chat pane. It has no pane of its own: it sits on a darker
+            // backing that runs under the pane's leading edge, so the pane
+            // reads as lying on top of it.
+            sidebarColumn
+                .padding(GlassTokens.Space.s5)
+                .frame(width: GlassTokens.Size.chatSidebarWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .background(alignment: .leading) { ChatSidebarBacking() }
+        } else {
+            GlassPane(padding: GlassTokens.Space.s5) {
+                sidebarColumn
             }
-            .padding(.top, max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
+            .frame(width: GlassTokens.Size.chatSidebarWidth)
         }
-        .frame(width: GlassTokens.Size.chatSidebarWidth)
+    }
+
+    private var sidebarColumn: some View {
+        VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
+            headerRow
+            newChatButton
+            searchField
+            threadList
+            // The standalone Chat app has no Monitor to launch (fork).
+            if AppRole.current != .chat { monitorLauncherCard }
+            GlassHairline(GlassTokens.Color.rule.color)
+            accountFooter
+        }
+        .padding(.top, max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
     }
 
     // MARK: Header & search
@@ -347,5 +363,43 @@ private struct ChatThreadRow: View {
             Button(ChatWords.delete, role: .destructive, action: onDelete)
                 .accessibilityLabel(ChatWords.deleteChatLabel(title: thread.title))
         }
+    }
+}
+
+/// The Chat app's sidebar backing (Ron, 2026-12-08): a pane that comes out
+/// from behind the chat pane rather than floating beside it.
+///
+/// It is a pane, darkened with the well fill so it reads as recessed, and
+/// runs under the chat pane's leading edge. Everything the chat pane covers
+/// is cut away, leaving only the two corners outside the pane's rounded
+/// ones: the pane's own glass never samples a second glass under it (never
+/// glass on glass).
+private struct ChatSidebarBacking: View {
+    var body: some View {
+        let radius = GlassTokens.Radius.pane
+        let visibleWidth = GlassTokens.Size.chatSidebarWidth
+        GlassPane(padding: 0) {
+            Rectangle().fill(GlassTokens.Color.wellFill.color)
+        }
+        .frame(width: visibleWidth + 2 * radius)
+        .mask(UnderChatPaneMask(visibleWidth: visibleWidth, radius: radius))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The backing's own rect less the chat pane's rounded rect, which starts
+/// `visibleWidth` in and has the pane radius.
+private struct UnderChatPaneMask: Shape {
+    let visibleWidth: CGFloat
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let pane = Path(
+            roundedRect: CGRect(
+                x: rect.minX + visibleWidth, y: rect.minY,
+                width: rect.width, height: rect.height),
+            cornerRadius: radius, style: .continuous)
+        return Path(rect).subtracting(pane)
     }
 }

@@ -81,6 +81,8 @@ struct ChatTopBarView: View {
                 .accessibilityLabel(ChatWords.temporaryToggleAccessibility)
                 .helpIfAny(ChatWords.temporaryHint)
 
+                // The Monitor pill and split view are the Gateway's (fork).
+                if AppRole.current != .chat {
                 Button(action: onOpenMonitor) {
                     HStack(spacing: GlassTokens.Space.s2) {
                         Text(ChatWords.openMonitor)
@@ -102,6 +104,7 @@ struct ChatTopBarView: View {
                     systemImage: "rectangle.split.2x1",
                     small: true,
                     action: onSplitView)
+                }
             }
             .padding(.horizontal, GlassTokens.Space.s6)
             .padding(.top, GlassTokens.Space.s4)

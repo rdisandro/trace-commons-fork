@@ -2,7 +2,12 @@
 
 Fork-only (see `FORK.md`). This file says where the design sources of truth
 are in this repository, and holds taste rules once Ron has confirmed their
-wording. No rule is recorded here yet: do not add one from memory.
+wording. Do not add one from memory.
+
+## Taste rules
+
+- A list item that carries an action sits in its own card; rows never sit
+  bare on a window. (Ron, 2026-12-08, on the Apps Manager concept.)
 
 ## Where things live
 

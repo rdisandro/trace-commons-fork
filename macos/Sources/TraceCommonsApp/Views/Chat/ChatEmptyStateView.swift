@@ -47,7 +47,7 @@ struct ChatEmptyStateView: View {
             }
 
             LazyVGrid(columns: Self.columns, spacing: GlassTokens.Space.s4) {
-                ForEach(ChatWords.starters) { starter in
+                ForEach(ChatWords.starters.filter { AppRole.current != .chat || $0.launchTool == nil }) { starter in
                     starterCard(starter)
                 }
             }

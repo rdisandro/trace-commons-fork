@@ -194,6 +194,8 @@ struct ChatComposerView: View {
             .disabled(isInputDisabled || store.isStreaming)
             .accessibilityLabel(ChatWords.attachAccessibility)
 
+            // Coding tools launch in the Gateway (fork).
+            if AppRole.current != .chat {
             Menu {
                 ForEach(Self.toolSlugs, id: \.self) { slug in
                     let toolTitle = model.managedText(slug)
@@ -221,6 +223,7 @@ struct ChatComposerView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel(ChatWords.toolsAccessibility)
+            }
 
             Toggle(
                 ChatWords.collectTrace,

@@ -27,6 +27,12 @@ import TCShellCore
 @main
 enum TraceCommonsEntry {
     static func main() {
+        // The fork's other two bundles around this executable (`AppRole`).
+        switch AppRole.current {
+        case .chat: return NearAIChatShell.main()
+        case .appsManager: return AppsManagerShell.main()
+        case .gateway: break
+        }
         if #available(macOS 15, *) {
             TraceCommonsShell<PrimaryLaunchSuppressed>.main()
         } else {
@@ -402,6 +408,10 @@ struct MonitorCommands: Commands {
                 }
                 .keyboardShortcut(KeyEquivalent(Self.newChatKey), modifiers: Self.tabModifiers)
             }
+        }
+        // File > Open Apps Manager (fork), while the Apps Manager is installed.
+        CommandGroup(after: .newItem) {
+            OpenAppsManagerMenuItem()
         }
         CommandGroup(after: .sidebar) {
             if chatMenu.enabled {

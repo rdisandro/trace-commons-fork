@@ -55,7 +55,8 @@ struct ChatSidebarView: View {
                 newChatButton
                 searchField
                 threadList
-                monitorLauncherCard
+                // The standalone Chat app has no Monitor to launch (fork).
+                if AppRole.current != .chat { monitorLauncherCard }
                 GlassHairline(GlassTokens.Color.rule.color)
                 accountFooter
             }
@@ -77,6 +78,9 @@ struct ChatSidebarView: View {
                 small: true,
                 action: onCollapse)
         }
+        // The Chat app's window draws under its title bar: clear of the
+        // close, minimise and zoom buttons, as the Apps Manager's panel is.
+        .padding(.top, AppRole.current == .chat ? GlassTokens.Space.windowControlsInset : 0)
     }
 
     private var newChatButton: some View {
@@ -252,6 +256,12 @@ struct ChatSidebarView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: GlassTokens.Space.s2)
+            }
+
+            if AppRole.current == .chat, OpenAppsManagerMenuItem.available {
+                Button(AppsManagerWords.shortName) { NearAISuite.open(.appsManager) }
+                    .buttonStyle(GlassButtonStyle(.link))
+                    .accessibilityLabel(AppsManagerWords.open)
             }
 
             GlassRoundButton(

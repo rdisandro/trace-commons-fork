@@ -34,7 +34,7 @@ enum SuiteFirstRunWords {
     static let gatewayTitleBold = "Add Gateway"
     static let gatewaySwitch = "Add Gateway"
     static let gatewayBody =
-        "Connect Claude Code, Codex and other coding tools to Private AI, and choose which coding sessions to share for credit."
+        "Connect Claude Code, Codex and other coding tools to Private AI, and choose which traces to share for credit."
     static let gatewayNote = "A separate app with its own short setup. You can add it later from the Apps Manager."
 
     static let joinTitleLight = "Sign in "
@@ -47,12 +47,12 @@ enum SuiteFirstRunWords {
 
     static let readyTitleLight = "NEAR AI "
     static let readyTitleBold = "is ready"
-    static let readyBody = "Select the N in your menu bar, or move the pointer to the right edge of the screen."
+    static let readyBody = "Select the icon in your menu bar, or move the pointer to the right edge of the screen."
     /// The Apps step's second card: the menu bar and the edge rail are
     /// shared by every NEAR AI app and come with the install (Ron,
     /// 2026-12-08).
-    static let sharedName = "Menu bar and edge rail"
-    static let sharedLine = "Ask a question or open an app from anywhere on your Mac."
+    static var sharedName: String { AppsManagerWords.menuBarName }
+    static var sharedLine: String { AppsManagerWords.menuBarLine }
     static let readyGatewayInstalled = "Gateway is installed. Open it to connect your coding tools."
     static let readyGatewayMissing = "Install Gateway to connect your coding tools."
     static let openGateway = "Open Gateway"

@@ -138,7 +138,8 @@ struct AppsManagerView: View {
         GlassIconCard(
             systemImage: "menubar.rectangle", title: AppsManagerWords.menuBarName,
             subtitle: [AppsManagerWords.menuBarLine],
-            trailing: { GlassStatusLabel(AppsManagerWords.on, status: .on) })
+            // Nothing to switch here: it comes with the install.
+            trailing: { GlassTag(AppsManagerWords.included) })
     }
 
     private var gatewayCard: some View {

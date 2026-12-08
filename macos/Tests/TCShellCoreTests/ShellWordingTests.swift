@@ -109,9 +109,13 @@ final class ShellWordingTests: XCTestCase {
         // copy in Swift until Ron has confirmed the wording. It then moves
         // to the core's tables and these four entries are deleted. Do not
         // raise them; new wording for these surfaces goes to the core.
-        "TraceCommonsApp/Suite/AppsManagerCatalog.swift": 13,
+        // 13 -> 15 and the first run 18 -> 16 (Ron's string review,
+        // 2026-12-08): the menu bar and edge rail's name and line are
+        // written once, here, and Financial Agent has a line; the total
+        // is unchanged.
+        "TraceCommonsApp/Suite/AppsManagerCatalog.swift": 15,
         "TraceCommonsApp/Suite/EdgeRailMiniChat.swift": 2,
-        "TraceCommonsApp/Suite/SuiteFirstRun.swift": 18,
+        "TraceCommonsApp/Suite/SuiteFirstRun.swift": 16,
         "TraceCommonsApp/Views/Chat/ChatProofViews.swift": 4,
     ]
 

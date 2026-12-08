@@ -7,13 +7,13 @@ enum AppsManagerWords {
     static let appName = "NEAR AI Apps Manager"
     static let shortName = "Apps Manager"
     static let open = "Open Apps Manager"
-    static let title = "Welcome back"
+    static let title = "Apps"
     static let subtitle = "Your NEAR AI apps in one place."
     static let onThisMac = "On this Mac"
     static let moreApps = "More apps"
     static let footnote = "Partner apps install and sign in on their own. Sites open in your browser."
     static let partner = "Partner"
-    static let on = "On"
+    static let included = "Included"
     static let actionOpen = "Open"
     static let actionInstall = "Install"
     static let comingSoon = "Coming soon"
@@ -21,8 +21,10 @@ enum AppsManagerWords {
 
     static let chatName = "Chat"
     static let chatLine = "Answered by Private AI, with proof on every reply."
-    static let menuBarName = "Menu bar"
-    static let menuBarLine = "Open an app from anywhere."
+    /// The menu bar and the edge rail, shared by every NEAR AI app (Ron,
+    /// 2026-12-08): one name and one line, here and in the first run.
+    static let menuBarName = "Menu bar and edge rail"
+    static let menuBarLine = "Ask a question or open an app from anywhere on your Mac."
     static let gatewayName = "Gateway"
     static let gatewayLine = "Connect coding tools to Private AI and share the traces you choose."
     static let gatewayMenuLine = "Coding tools and traces"
@@ -69,7 +71,7 @@ struct AppsManagerEntry: Identifiable, Equatable {
             partner: true, action: URL(string: "https://market.near.ai").map(Action.open)),
         AppsManagerEntry(
             id: "financial-agent", systemImage: "chart.bar", name: "Financial Agent",
-            line: "",
+            line: "An agent for questions about markets and your money.",
             partner: false, action: nil),
         AppsManagerEntry(
             id: "cloud", systemImage: "cloud", name: "NEAR AI Cloud",

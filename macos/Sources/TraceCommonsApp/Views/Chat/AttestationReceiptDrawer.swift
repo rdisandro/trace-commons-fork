@@ -36,6 +36,13 @@ struct AttestationReceiptDrawer: View {
 
                 GlassHairline(GlassTokens.Color.rule.color)
 
+                // The Chat app links to the public verifier (Private Chat
+                // reference).
+                if AppRole.current == .chat, let url = ChatAppWords.verifyURL {
+                    Button(ChatAppWords.verify) { NSWorkspace.shared.open(url) }
+                        .buttonStyle(GlassButtonStyle(.link))
+                }
+
                 if isLoading {
                     VStack {
                         Spacer(minLength: GlassTokens.Space.s8)

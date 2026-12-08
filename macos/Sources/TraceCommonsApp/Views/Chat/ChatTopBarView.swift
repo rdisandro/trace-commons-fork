@@ -26,6 +26,8 @@ struct ChatTopBarView: View {
     let onToggleTemporary: () -> Void
     let onOpenMonitor: () -> Void
     let onSplitView: () -> Void
+    /// The open conversation's title, drawn in the Chat app's header.
+    var threadTitle: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
@@ -42,14 +44,26 @@ struct ChatTopBarView: View {
                         action: onExpandSidebar)
                 }
 
-                ChatModelPickerView(
-                    catalog: catalog,
-                    selectedModelId: selectedModelId,
-                    activeDisplayName: activeModelName,
-                    activeTier: activeTier,
-                    isDisabled: isStreaming,
-                    onSelect: onSelectModel,
-                    onOpen: onOpenModelPicker)
+                if AppRole.current == .chat {
+                    // The Chat app's header names the conversation; its
+                    // model picker is in the composer (Private Chat
+                    // reference).
+                    Text(verbatim: threadTitle ?? ChatWords.newChat)
+                        .glassType(GlassTokens.TypeScale.heading)
+                        .foregroundStyle(GlassColor.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    ChatModelPickerView(
+                        catalog: catalog,
+                        selectedModelId: selectedModelId,
+                        activeDisplayName: activeModelName,
+                        activeTier: activeTier,
+                        isDisabled: isStreaming,
+                        onSelect: onSelectModel,
+                        onOpen: onOpenModelPicker)
+                }
 
                 Spacer(minLength: GlassTokens.Space.s4)
 

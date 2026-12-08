@@ -25,7 +25,7 @@ struct ChatEmptyStateView: View {
                 GlassNearMark()
                     .frame(width: 36, height: 36)
 
-                Text(ChatWords.emptyHeading)
+                Text(AppRole.current == .chat ? ChatAppWords.emptyHeading : ChatWords.emptyHeading)
                     .glassType(GlassTokens.TypeScale.display)
                     .foregroundStyle(GlassColor.textPrimary)
                     .multilineTextAlignment(.center)
@@ -47,7 +47,8 @@ struct ChatEmptyStateView: View {
             }
 
             LazyVGrid(columns: Self.columns, spacing: GlassTokens.Space.s4) {
-                ForEach(ChatWords.starters.filter { AppRole.current != .chat || $0.launchTool == nil }) { starter in
+                // The Chat app has no starter prompts (Private Chat reference).
+                ForEach(AppRole.current == .chat ? [] : ChatWords.starters) { starter in
                     starterCard(starter)
                 }
             }

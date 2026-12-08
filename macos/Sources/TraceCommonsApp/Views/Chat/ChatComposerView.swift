@@ -65,7 +65,9 @@ struct ChatComposerView: View {
 
                     ChatGrowingTextView(
                         text: $store.draftText,
-                        placeholder: ChatWords.composerPlaceholder,
+                        placeholder: AppRole.current == .chat
+                            ? ChatAppWords.placeholder(model: store.activeModelDisplayName)
+                            : ChatWords.composerPlaceholder,
                         accessibilityLabel: ChatWords.composerAccessibility,
                         isEditable: !isInputDisabled,
                         onSubmit: {
@@ -193,6 +195,19 @@ struct ChatComposerView: View {
             .buttonStyle(GlassButtonStyle(.glass, size: .inline))
             .disabled(isInputDisabled || store.isStreaming)
             .accessibilityLabel(ChatWords.attachAccessibility)
+
+            // The Chat app picks its model here, beside Attach (Private
+            // Chat reference).
+            if AppRole.current == .chat {
+                ChatModelPickerView(
+                    catalog: store.catalog,
+                    selectedModelId: store.activeModelId,
+                    activeDisplayName: store.activeModelDisplayName,
+                    activeTier: store.activeTier,
+                    isDisabled: store.isStreaming,
+                    onSelect: { store.selectModel($0) },
+                    onOpen: { Task { await store.loadModels(cacheOnly: true) } })
+            }
 
             // Coding tools launch in the Gateway (fork).
             if AppRole.current != .chat {

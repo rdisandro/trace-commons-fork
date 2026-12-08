@@ -214,7 +214,8 @@ struct ChatWindowView: View {
                     onInspectReceipt: inspectTopBarReceipt,
                     onToggleTemporary: { store.setTemporaryChat(!store.isTemporaryActive) },
                     onOpenMonitor: { OpenMonitor.request(.home(.overview)) },
-                    onSplitView: tileWithMonitor)
+                    onSplitView: tileWithMonitor,
+                    threadTitle: store.activeThread?.title)
 
                 statusBannerLayer
 

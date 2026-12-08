@@ -258,6 +258,13 @@ struct ChatWindowView: View {
                     isDisabledByCore: isCoreUnavailable,
                     onLaunchTool: launchTool)
             }
+            // A new chat in the Chat app glows from the base of the pane,
+            // behind the composer (Private Chat reference; fork).
+            .background(alignment: .bottom) {
+                if AppRole.current == .chat, store.messages.isEmpty, store.activeThread == nil {
+                    GlassComposerGlow()
+                }
+            }
         }
     }
 

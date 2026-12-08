@@ -7,8 +7,6 @@ import TCShellCore
 /// (nearai/LibreChat). Drafts, for Ron's review; not in the core's tables.
 enum ChatAppWords {
     static let emptyHeading = "What's on your mind?"
-    static let verify = "Verify on NEAR AI Cloud"
-    static let verifyURL = URL(string: "https://cloud.near.ai/verify")
 
     /// "Ask <model> anything", or the core's placeholder while no model is
     /// known.

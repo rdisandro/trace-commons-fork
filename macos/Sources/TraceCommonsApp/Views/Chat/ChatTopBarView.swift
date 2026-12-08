@@ -68,17 +68,13 @@ struct ChatTopBarView: View {
                 Spacer(minLength: GlassTokens.Space.s4)
 
                 if let latestReply, latestReply.status == .complete {
-                    let receipt = latestReply.receiptSummary
-                    let proof = receipt?.proofLabel ?? .unrecorded
-                    let tier = receipt?.tier ?? latestReply.tier
-                    let label = ChatTierTone.pillLabel(tier: tier, proof: proof)
-                    Button(action: onInspectReceipt) {
-                        GlassTag(label, tone: ChatTierTone.tagTone(tier: tier, proof: proof))
-                    }
-                    .buttonStyle(GlassPressStyle())
-                    .accessibilityLabel(ChatWords.inspectReceiptLabel(
-                        proof: label, model: receipt?.modelId ?? latestReply.modelId ?? ""))
-                    .accessibilityAddTraits(isReceiptOpen ? .isSelected : [])
+                    // The seal leads the proof pill; it opens the checks,
+                    // and the receipt from there (fork; Ron, 2026-12-08).
+                    ChatProofPill(
+                        proof: ChatProof(message: latestReply),
+                        modelId: latestReply.receiptSummary?.modelId ?? latestReply.modelId ?? "",
+                        isReceiptOpen: isReceiptOpen,
+                        onInspectReceipt: onInspectReceipt)
                 }
 
                 Button(action: onToggleTemporary) {

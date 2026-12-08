@@ -30,7 +30,7 @@ enum TraceCommonsEntry {
         // The fork's other two bundles around this executable (`AppRole`).
         switch AppRole.current {
         case .chat: return NearAIChatShell.main()
-        case .appsManager: return AppsManagerShell.main()
+        case .appsManager: return AppsManagerLaunch.main()
         case .gateway: break
         }
         if #available(macOS 15, *) {
@@ -649,8 +649,16 @@ private struct Launcher: View {
         }
         appDelegate.compute = compute
         appDelegate.model = model
-        // The edge rail, if the contributor turned it on in Settings.
-        EdgeRailController.shared.attach(model: model, navigation: navigation)
+        // The edge rail, if the contributor turned it on in Settings. With
+        // the Apps Manager on this Mac the rail and the menu-bar item are
+        // its own (fork, Ron 2026-12-08): this app draws neither and makes
+        // sure the Apps Manager is running.
+        if NearAISuite.drawsSharedSurfaces {
+            EdgeRailController.shared.attach(model: model, navigation: navigation)
+        } else {
+            SuiteStatusItem.hideOwn()
+            NearAISuite.startAppsManagerInBackground()
+        }
         navigation.registerServiceStart { startServices() }
         activateServices()
         // The only thing a digest action may do is open the Monitor at

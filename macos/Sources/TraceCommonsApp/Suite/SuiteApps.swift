@@ -32,6 +32,17 @@ enum SuiteBootstrap {
         appDelegate.model = model
         navigation.registerServiceStart { model.start() }
         navigation.activateServicesIfNeeded { model.start() }
+        if AppRole.current == .appsManager {
+            // The menu-bar item and the edge rail are the Apps Manager's
+            // (Ron, 2026-12-08). The rail comes on with the install: a
+            // person who has never set it gets it, and Settings turns it off.
+            if UserDefaults.standard.object(forKey: EdgeRailPreference.key) == nil {
+                EdgeRailPreference.set(true)
+            }
+            EdgeRailController.shared.attach(model: model, navigation: navigation)
+        } else {
+            NearAISuite.startAppsManagerInBackground()
+        }
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
@@ -69,22 +80,50 @@ struct OpenAppsManagerMenuItem: View {
 
 // MARK: - Apps Manager
 
-struct AppsManagerShell: App {
-    @State private var model = AppModel()
-    @State private var navigation = MainWindowNavigation()
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+/// Whether the Apps Manager's window opens by itself at launch. Another
+/// NEAR AI app starts the Apps Manager in the background for its menu-bar
+/// item and edge rail (`NearAISuite.startAppsManagerInBackground`); that
+/// launch opens no window, where the system can suppress one.
+protocol AppsManagerLaunchPolicy {
+    associatedtype Launched: Scene
+    @MainActor static func launch(_ window: AppsManagerWindowScene) -> Launched
+}
+
+enum AppsManagerLaunchAutomatic: AppsManagerLaunchPolicy {
+    static func launch(_ window: AppsManagerWindowScene) -> AppsManagerWindowScene { window }
+}
+
+@available(macOS 15, *)
+enum AppsManagerLaunchSuppressed: AppsManagerLaunchPolicy {
+    static func launch(_ window: AppsManagerWindowScene) -> some Scene {
+        // Nor does a window left open at the last quit come back.
+        window.defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled)
+    }
+}
+
+enum AppsManagerLaunch {
+    /// A background launch with nothing to ask the person: first run still
+    /// opens its window.
+    @MainActor static var opensNoWindow: Bool {
+        CommandLine.arguments.contains(NearAISuite.backgroundArgument) && !SuiteFirstRunGate.needed
+    }
+
+    /// How long a background launch ignores its own request for a window.
+    static let quietLaunch: TimeInterval = 3
+
+    @MainActor static func main() {
+        if #available(macOS 15, *), opensNoWindow {
+            AppsManagerShell<AppsManagerLaunchSuppressed>.main()
+        } else {
+            AppsManagerShell<AppsManagerLaunchAutomatic>.main()
+        }
+    }
+}
+
+struct AppsManagerWindowScene: Scene {
+    let model: AppModel
 
     var body: some Scene {
-        MenuBarExtra {
-            AppsManagerMenuPanel()
-                .environmentObject(model)
-                .tint(GlassTokens.Color.purpleSoft.color)
-                .focusEffectDisabled()
-        } label: {
-            AppsManagerMenuLabel(model: model, navigation: navigation, appDelegate: appDelegate)
-        }
-        .menuBarExtraStyle(.window)
-
         Window(AppsManagerWords.appName, id: SuiteWindowID.appsManager) {
             AppsManagerRoot()
                 .environmentObject(model)
@@ -96,6 +135,43 @@ struct AppsManagerShell: App {
         .defaultSize(width: AppsManagerView.defaultSize.width, height: AppsManagerView.defaultSize.height)
         .windowResizability(.contentMinSize)
         .commands { AppsManagerCommands() }
+    }
+}
+
+struct AppsManagerShell<Launch: AppsManagerLaunchPolicy>: App {
+    @State private var model = AppModel()
+    @State private var compute = ComputeModel()
+    @State private var navigation = MainWindowNavigation()
+    /// The shared menu-bar item's data, as the Gateway keeps it.
+    @State private var menuPanel = MenuPanelStore(client: nil)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        // The NEAR AI menu-bar item and its panel, shared by every NEAR AI
+        // app and drawn here (Ron, 2026-12-08): the Gateway's strip and
+        // panel, with the apps first in the panel.
+        MenuBarExtra {
+            MenuBarGlassPanel(navigation: navigation, store: menuPanel)
+                .environmentObject(model)
+                .tint(GlassTokens.Color.purpleSoft.color)
+                .focusEffectDisabled()
+                .glassAnimationVisibility()
+        } label: {
+            AppsManagerMenuLabel(
+                model: model, navigation: navigation, appDelegate: appDelegate, menuPanel: menuPanel)
+        }
+        .menuBarExtraStyle(.window)
+
+        Launch.launch(AppsManagerWindowScene(model: model))
+
+        #if DEBUG
+        // The menu-bar item and panel in a window, for review, as in the
+        // Gateway. TRACE_COMMONS_MENU_PREVIEW=1 opens it at launch.
+        MenuPreviewScene(model: model, navigation: navigation, menuPanel: menuPanel)
+        #endif
+
+        // Settings, for the panel's gear and the rail's switch.
+        SettingsScene(model: model, compute: compute, navigation: navigation)
 
         AboutScene()
     }
@@ -137,52 +213,70 @@ private struct OpenAppWindowButton: View {
     }
 }
 
-/// The Apps Manager's menu-bar item: the N mark alone, and the launch work.
+/// The shared menu-bar item (the Gateway's strip), and the launch work.
 private struct AppsManagerMenuLabel: View {
     let model: AppModel
     let navigation: MainWindowNavigation
     let appDelegate: AppDelegate
+    let menuPanel: MenuPanelStore
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.displayScale) private var displayScale
+    /// On a background launch, until when a request for the window is the
+    /// launch's own and not a person's.
+    @State private var quietUntil: Date?
 
     var body: some View {
-        Image(nsImage: Self.mark(scale: displayScale))
-            .accessibilityLabel(AppsManagerWords.appName)
+        MenuBarStripLabel(model: model, store: menuPanel)
             .task {
-                SuiteBootstrap.start(model: model, navigation: navigation, appDelegate: appDelegate) { _ in
-                    openWindow(id: SuiteWindowID.appsManager)
+                // Started by another NEAR AI app for the menu-bar item and
+                // the rail: no Dock icon and no window until a person asks
+                // for the Apps Manager.
+                if AppsManagerLaunch.opensNoWindow {
+                    quietUntil = Date().addingTimeInterval(AppsManagerLaunch.quietLaunch)
+                    NSApp.setActivationPolicy(.accessory)
                 }
+                SuiteBootstrap.start(model: model, navigation: navigation, appDelegate: appDelegate) { destination in
+                    open(destination)
+                }
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["TRACE_COMMONS_MENU_PREVIEW"] == "1" {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    openWindow(id: WindowID.menuPreview)
+                }
+                #endif
             }
     }
 
-    /// The Gateway strip's mark with no graph and no badge.
-    static func mark(scale: CGFloat) -> NSImage {
-        func render(_ scheme: ColorScheme) -> NSImage {
-            let renderer = ImageRenderer(content: GlassMenuBarStrip(
-                traces: [], privateAI: nil, condition: .live, badge: nil, graph: false)
-                .environment(\.colorScheme, scheme))
-            renderer.scale = scale
-            return renderer.nsImage ?? NSImage()
+    /// Where the panel and the rail send a person: the Apps Manager's own
+    /// window and Settings here, Chat in the Chat app, and a Gateway place
+    /// in the Gateway. Another app opens at its front window: the place
+    /// itself does not travel between apps yet.
+    private func open(_ destination: MonitorDestination?) {
+        switch destination {
+        case nil:
+            // The launch's own request for a window (`AppDelegate`), on a
+            // background launch: nobody asked.
+            if let quietUntil, Date() < quietUntil { return }
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: SuiteWindowID.appsManager)
+        case .settings(let section):
+            navigation.requestSettings(at: section)
+            openWindow(id: WindowID.settings)
+        case .chat:
+            if !NearAISuite.open(.chat) { openWindow(id: SuiteWindowID.appsManager) }
+        default:
+            if !NearAISuite.open(.gateway) { openWindow(id: SuiteWindowID.appsManager) }
         }
-        return MenuBarItemImage.adaptive(dark: render(.dark), light: render(.light))
     }
 }
 
-/// The Apps Manager's menu-bar panel (concept canvas): the wordmark and
-/// Quit, a card for each app with its action, then Open Apps Manager.
-struct AppsManagerMenuPanel: View {
-    @Environment(\.openWindow) private var openWindow
+/// The NEAR AI apps in the shared menu-bar panel, under its top row
+/// (concept canvas): a card for each with its action.
+struct SuiteMenuApps: View {
     @State private var installed = AppsManagerView.readInstalled()
 
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
-            HStack(spacing: GlassTokens.Space.s2) {
-                GlassNearWordmark()
-                    .frame(height: MenuBarGlassPanel.wordmarkHeight)
-                    .padding(.leading, GlassTokens.Space.s4)
-                Spacer(minLength: GlassTokens.Space.s4)
-                GlassRoundButton(AppsManagerWords.quit, systemImage: "power") { NSApp.terminate(nil) }
-            }
             if installed[.chat] == true {
                 appRow(AppsManagerWords.chatName, line: AppsManagerWords.chatLine,
                        action: AppsManagerWords.actionOpen) { NearAISuite.open(.chat) }
@@ -194,13 +288,7 @@ struct AppsManagerMenuPanel: View {
                 appRow(AppsManagerWords.gatewayName, line: AppsManagerWords.gatewayMenuLine,
                        action: AppsManagerWords.actionInstall) { NSWorkspace.shared.open(download) }
             }
-            GlassMenuItem(AppsManagerWords.open) {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: SuiteWindowID.appsManager)
-            }
         }
-        .padding(GlassTokens.Space.s5)
-        .frame(width: MenuBarGlassPanel.width)
         .onAppear { installed = AppsManagerView.readInstalled() }
     }
 
@@ -221,6 +309,24 @@ struct AppsManagerMenuPanel: View {
                     .buttonStyle(GlassButtonStyle(.glass))
                     .accessibilityLabel("\(action) \(name)")
             }
+        }
+    }
+}
+
+/// A Gateway that leaves the menu-bar item to the Apps Manager still makes
+/// its own: the item's label is where its launch work runs (`Launcher`).
+/// This takes that item off the menu bar and leaves the label running.
+@MainActor
+enum SuiteStatusItem {
+    static func hideOwn(attempt: Int = 0) {
+        let selector = NSSelectorFromString("statusItem")
+        let items = NSApp.windows
+            .filter { $0.className.contains("StatusBarWindow") && $0.responds(to: selector) }
+            .compactMap { $0.value(forKey: "statusItem") as? NSStatusItem }
+        items.forEach { $0.isVisible = false }
+        // The item may not exist yet on the first turn of the launch.
+        if items.isEmpty, attempt < 20 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { hideOwn(attempt: attempt + 1) }
         }
     }
 }

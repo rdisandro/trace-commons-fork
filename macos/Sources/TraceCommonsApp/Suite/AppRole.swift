@@ -85,6 +85,51 @@ enum NearAISuite {
         location(of: role) != nil
     }
 
+    /// The launch argument of an Apps Manager another NEAR AI app started
+    /// for the menu-bar item and the edge rail: it opens no window.
+    static let backgroundArgument = "--near-ai-background"
+
+    /// Whether this app draws the NEAR AI menu-bar item and the edge rail.
+    /// They are shared by every NEAR AI app and belong to the Apps Manager
+    /// (Ron, 2026-12-08). A Gateway with no Apps Manager on this Mac, the
+    /// upstream install, keeps drawing its own.
+    static let drawsSharedSurfaces: Bool = {
+        switch AppRole.current {
+        case .appsManager: true
+        case .gateway: !isInstalled(.appsManager)
+        case .chat: false
+        }
+    }()
+
+    /// Starts the Apps Manager behind this app when it is installed and
+    /// not running, so the menu-bar item and the rail are there whichever
+    /// NEAR AI app was opened first.
+    static func startAppsManagerInBackground() {
+        guard AppRole.current != .appsManager, let url = location(of: .appsManager),
+              let identifier = identifier(for: .appsManager),
+              NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
+        else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.arguments = [backgroundArgument]
+        configuration.environment = reviewEnvironment
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    }
+
+    /// A development launch's switches (dry run, sample data, state
+    /// directory) follow into the app it opens, so a set of review builds
+    /// stays on one throwaway state. Empty in a release build.
+    private static var reviewEnvironment: [String: String] {
+        #if DEBUG
+        ProcessInfo.processInfo.environment.filter {
+            $0.key.hasPrefix("TC_") || $0.key.hasPrefix("TRACE_COMMONS_")
+        }
+        #else
+        [:]
+        #endif
+    }
+
     /// Opens the app, or brings it forward when it is running. Returns
     /// false when it is not installed.
     @discardableResult
@@ -97,14 +142,7 @@ enum NearAISuite {
         guard let url = location(of: role) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        #if DEBUG
-        // A development launch's switches (dry run, sample data, state
-        // directory) follow into the app it opens, so a set of review
-        // builds stays on one throwaway state.
-        configuration.environment = ProcessInfo.processInfo.environment.filter {
-            $0.key.hasPrefix("TC_") || $0.key.hasPrefix("TRACE_COMMONS_")
-        }
-        #endif
+        configuration.environment = reviewEnvironment
         NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         return true
     }

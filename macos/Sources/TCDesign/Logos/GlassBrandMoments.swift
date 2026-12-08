@@ -115,10 +115,14 @@ public struct GlassThinkingMark: View {
 
 // MARK: - The composer's glow
 
-/// The glow at the base of a new chat, behind the composer: a row of lights
-/// along the bottom edge, each dimming, brightening and passing between the
-/// kit's blues at moments of its own. It fades in once. Under Reduce Motion
-/// the lights rest; under Increase Contrast it is not drawn.
+/// The glow at the base of a new chat, behind the composer: an arch of light
+/// over the bottom edge, a little wider than the pane and highest at its
+/// middle, lit by a row of lights along that edge. Each light is a wide pool
+/// with a bright core; it reaches well past its neighbours, and light adds to
+/// light where they overlap, so the row blends into one smooth glow. Every
+/// light is dim or full and passes between the kit's three blues at moments
+/// of its own. It fades in once. Under Reduce Motion the lights rest; under
+/// Increase Contrast it is not drawn.
 public struct GlassComposerGlow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -167,46 +171,114 @@ public struct GlassComposerGlow: View {
     private func row(at time: TimeInterval) -> some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let reach = size.width / Double(Lights.count)
+            // From one light to the next.
+            let step = size.width / Double(Lights.count)
+            // How far a light reaches along the row.
+            let reach = step * Lights.carry
+            // The arch spans the row as drawn, one light past each side, and
+            // stands as much higher than a light reaches as it is wider than
+            // the pane, short of the glow's own height. The lights rise as
+            // high.
+            let span = size.width + step * 2
+            let rise = min(reach * span / max(size.width, 1), size.height)
+
             Canvas { context, canvas in
                 let frame = Path(CGRect(origin: .zero, size: canvas))
+                let crown = Path(ellipseIn: CGRect(x: -rise, y: -rise, width: rise * 2, height: rise * 2))
                 for part in Lights.Part.allCases {
+                    let radius = rise * part.rise
+                    let pool = Path(ellipseIn: CGRect(
+                        x: -radius, y: -radius, width: radius * 2, height: radius * 2))
+                    let overlap = part.overlap
                     context.drawLayer { layer in
                         // How strong the glow is in this appearance.
                         layer.clipToLayer { $0.fill(frame, with: .color(GlassTokens.Color.chatGlow.color)) }
-                        for index in 0..<Lights.count {
-                            let middle = CGPoint(x: (Double(index) + 1.5) * reach, y: canvas.height / 2)
-                            let radius = reach * part.share
-                            layer.opacity = Lights.level(of: index, at: time)
-                            layer.fill(
-                                Path(ellipseIn: CGRect(
-                                    x: middle.x - radius, y: middle.y - radius,
-                                    width: radius * 2, height: radius * 2)),
+                        // The arch: the lights show through an ellipse as wide
+                        // as the row is drawn and as high as they rise.
+                        layer.clipToLayer { arch in
+                            arch.translateBy(x: canvas.width / 2, y: rise)
+                            arch.scaleBy(x: span / 2 / rise, y: 1)
+                            arch.fill(
+                                crown,
+                                with: .radialGradient(
+                                    Lights.arch,
+                                    center: .zero,
+                                    startRadius: 0,
+                                    endRadius: rise / GlassTokens.Size.chatGlowClearStop))
+                        }
+                        // Light adds to light where the lights overlap.
+                        layer.blendMode = .plusLighter
+                        for index in Lights.row {
+                            var light = layer
+                            light.translateBy(x: (Double(index) + 1.5) * step, y: rise)
+                            light.scaleBy(x: reach / radius, y: 1)
+                            light.opacity = Lights.level(of: index, at: time) / overlap
+                            light.fill(
+                                pool,
                                 with: .radialGradient(
                                     Gradient(stops: part.stops(in: Lights.color(of: index, at: time))),
-                                    center: middle,
+                                    center: .zero,
                                     startRadius: 0,
                                     endRadius: radius / GlassTokens.Size.chatGlowClearStop))
                         }
                     }
                 }
             }
-            .frame(width: size.width + reach * 2, height: reach * 2)
-            .position(x: size.width / 2, y: size.height)
+            .frame(width: span, height: rise + step)
+            .position(x: size.width / 2, y: size.height + (step - rise) / 2)
             .blur(radius: Lights.blur)
         }
     }
 
-    /// The row of lights and how each stands at a moment.
+    /// The row of lights and how each stands at a moment. How many there are,
+    /// how they wander and the arch's easing are artwork; the rest is tokens.
     private enum Lights {
+        /// Lights across the pane.
         static let count = 7
-        /// The ported blur, scaled down with the lights.
-        static let blur = GlassTokens.Size.chatGlowBlur * GlassTokens.Size.chatGlowHaloAspect / CGFloat(count)
+
+        /// How far a light reaches, in lights: the ported halo's width to its
+        /// height, so it reaches past its neighbours and the ones after them.
+        static let carry = Double(GlassTokens.Size.chatGlowHaloAspect)
+
+        /// The lights that reach the pane: the ones across it and those past
+        /// each side whose light still falls on it.
+        static let row: ClosedRange<Int> = {
+            let past = Int(carry.rounded(.up)) - 1
+            return -past...(count - 1 + past)
+        }()
+
+        /// The ported blur, whole: the lights are meant to run together.
+        static let blur = GlassTokens.Size.chatGlowBlur
+
+        /// How much of the lights the arch lets through, from its middle to
+        /// its rim: all of it as far as the halo's mid stop, then less,
+        /// easing down to none at the rim. Only the strength counts.
+        static let arch: Gradient = {
+            let ink = GlassTokens.Color.chatGlowBody.color
+            let rim = Double(GlassTokens.Size.chatGlowClearStop)
+            let start = Double(GlassTokens.Size.chatGlowHaloMidStop) * rim
+            let fade = (0...archSteps).map { step -> Gradient.Stop in
+                let part = Double(step) / Double(archSteps)
+                return .init(color: ink.opacity(1 - eased(part)), location: start + (rim - start) * part)
+            }
+            return Gradient(stops: [.init(color: ink, location: 0)] + fade)
+        }()
+
+        /// How finely the arch's fade is drawn.
+        private static let archSteps = 12
+
+        /// The hues a light passes between: the kit's three blues.
+        static let hues: [GlassRGBA] = [
+            GlassTokens.Color.chatGlowShade,
+            GlassTokens.Color.chatGlowBody,
+            GlassTokens.Color.chatGlowLight,
+        ]
 
         enum Part: CaseIterable {
             case pool, core
 
-            var share: Double {
+            /// How high the layer rises, as a share of a light's rise.
+            var rise: Double {
                 switch self {
                 case .pool: 1
                 case .core: Double(GlassTokens.Size.chatGlowHaloAspect / GlassTokens.Size.chatGlowCoreAspect)
@@ -230,20 +302,57 @@ public struct GlassComposerGlow: View {
                     ]
                 }
             }
+
+            /// The layer's strength at `far` along its reach (0 at the
+            /// light's middle, 1 where it is clear), as a share of its
+            /// strength at the middle: the same fall-off as `stops`.
+            private func strength(at far: Double) -> Double {
+                let clear = Double(GlassTokens.Size.chatGlowClearStop)
+                let place = min(far, 1) * clear
+                switch self {
+                case .pool:
+                    let middle = GlassTokens.Opacity.chatGlowHaloCenter
+                    let mid = GlassTokens.Opacity.chatGlowHaloMid
+                    let midStop = Double(GlassTokens.Size.chatGlowHaloMidStop)
+                    let strength = place <= midStop
+                        ? middle + (mid - middle) * place / midStop
+                        : mid * (clear - place) / (clear - midStop)
+                    return strength / middle
+                case .core:
+                    return 1 - place / clear
+                }
+            }
+
+            /// How many times a light's own strength falls on its middle
+            /// when every light is at one level. Each light is drawn that
+            /// much fainter, so the glow is as strong along the base as one
+            /// light alone was.
+            var overlap: Double {
+                Lights.row.reduce(0) { sum, index in
+                    sum + strength(at: abs(Double(index - Lights.count / 2)) / Lights.carry)
+                }
+            }
         }
 
-        /// From its dimmest, the glow's middle strength, to full.
+        /// A light is at its dimmest (the glow's middle strength) or at
+        /// full, or on its way: each beat it stays or changes.
         static func level(of light: Int, at time: TimeInterval) -> Double {
             let dimmest = GlassTokens.Opacity.chatGlowHaloMid
-            return dimmest + (1 - dimmest) * wander(light, stream: 0, at: time, pace: GlassTokens.Motion.chatGlowDim)
+            let way = way(light, stream: 0, at: time, pace: GlassTokens.Motion.chatGlowDim)
+            let from = way.from.rounded()
+            let to = way.to.rounded()
+            return dimmest + (1 - dimmest) * (from + (to - from) * way.along)
         }
 
-        /// From the deep blue, through the body's blue, to the sky.
+        /// A light's hue: on its way from one of the three blues to another.
         static func color(of light: Int, at time: TimeInterval) -> Color {
-            let wander = wander(light, stream: 1, at: time, pace: GlassTokens.Motion.chatGlowHue)
-            return wander < 0.5
-                ? mix(GlassTokens.Color.chatGlowShade, GlassTokens.Color.chatGlowBody, wander * 2)
-                : mix(GlassTokens.Color.chatGlowBody, GlassTokens.Color.chatGlowLight, wander * 2 - 1)
+            let way = way(light, stream: 1, at: time, pace: GlassTokens.Motion.chatGlowHue)
+            return mix(hue(way.from), hue(way.to), way.along)
+        }
+
+        /// The hue a pick from 0 to 1 lands on: each as likely as the next.
+        private static func hue(_ pick: Double) -> GlassRGBA {
+            hues[min(Int(pick * Double(hues.count)), hues.count - 1)]
         }
 
         private static func mix(_ from: GlassRGBA, _ to: GlassRGBA, _ part: Double) -> Color {
@@ -254,16 +363,22 @@ public struct GlassComposerGlow: View {
                 blue: from.blue + (to.blue - from.blue) * part)
         }
 
-        /// A value from 0 to 1 that sets out for a new random value every
-        /// `pace` and eases into it; each light keeps its own beat.
-        private static func wander(_ light: Int, stream: Int, at time: TimeInterval, pace: TimeInterval) -> Double {
+        /// Where a light is on its way: every `pace` it sets out from one
+        /// random pick for the next and eases along; each light keeps its
+        /// own beat.
+        private static func way(
+            _ light: Int, stream: Int, at time: TimeInterval, pace: TimeInterval
+        ) -> (from: Double, to: Double, along: Double) {
             let beats = time / pace + pick(light, stream, .min)
             let beat = beats.rounded(.down)
-            let part = beats - beat
-            let eased = part * part * (3 - 2 * part)
-            let from = pick(light, stream, Int(beat))
-            let to = pick(light, stream, Int(beat) + 1)
-            return from + (to - from) * eased
+            return (
+                from: pick(light, stream, Int(beat)),
+                to: pick(light, stream, Int(beat) + 1),
+                along: eased(beats - beat))
+        }
+
+        private static func eased(_ part: Double) -> Double {
+            part * part * (3 - 2 * part)
         }
 
         /// A hash to 0...1: the same for the same inputs, so the lights need

@@ -225,7 +225,7 @@ struct ChatWindowView: View {
 
     /// How far the Chat app's pane stands in from the window's edge.
     private var chatPaneInset: CGFloat {
-        AppRole.current == .chat ? GlassTokens.Space.s2 : 0
+        AppRole.current == .chat ? GlassTokens.Space.s4 : 0
     }
 
     private var mainChatPane: some View {

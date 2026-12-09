@@ -125,7 +125,7 @@ struct ChatWindowView: View {
         .frame(
             minWidth: receiptRoom.minimumWindowWidth,
             minHeight: GlassTokens.Size.chatWindowMinHeight)
-        .glassWindow()
+        .glassWindow(compactBar: AppRole.current == .chat)
         .modifier(TermsHoldPresenter())
         .glassModal(isPresented: Binding(
             get: { AppRole.current == .chat && navigation.settingsRequest != nil },

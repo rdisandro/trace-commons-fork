@@ -23,10 +23,11 @@ struct AppsManagerView: View {
     }
 
     var body: some View {
-        // 20 on the sides, the window buttons' own inset, so the wordmark
-        // and the cards start under them; the list runs to the foot.
+        // 12 on the sides, beside the compact bar's window buttons, so the
+        // wordmark and the cards start under them; the header is the Chat
+        // app's height (Ron, 2026-12-09). The list runs to the foot.
         GlassPane(insets: EdgeInsets(
-            top: GlassTokens.Space.s9, leading: GlassTokens.Space.s9, bottom: 0, trailing: GlassTokens.Space.s9)
+            top: GlassTokens.Space.s5, leading: GlassTokens.Space.s6, bottom: 0, trailing: GlassTokens.Space.s6)
         ) {
             appList
         }
@@ -35,7 +36,7 @@ struct AppsManagerView: View {
             minHeight: GlassTokens.Size.chatWindowMinHeight)
         // Under the hidden title bar, as the Monitor's panes are.
         .ignoresSafeArea(.container, edges: .top)
-        .glassWindow()
+        .glassWindow(compactBar: true)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             installed = Self.readInstalled()
         }
@@ -73,7 +74,7 @@ struct AppsManagerView: View {
                         .glassType(GlassTokens.TypeScale.caption)
                         .foregroundStyle(GlassColor.textTertiary)
                 }
-                .padding(.bottom, GlassTokens.Space.s9)
+                .padding(.bottom, GlassTokens.Space.s6)
             }
             .scrollIndicators(.never)
         }

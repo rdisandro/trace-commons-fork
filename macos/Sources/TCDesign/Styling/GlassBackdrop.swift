@@ -213,16 +213,18 @@ struct GlassFloatingBlur: NSViewRepresentable {
 /// own and a transparent full-size title bar, in the system appearance. Panes then float
 /// on the desktop with the gap between them showing through.
 private struct GlassWindowConfigurator: NSViewRepresentable {
+    let compactBar: Bool
+
     func makeNSView(context: Context) -> NSView {
         let view = WindowProbe()
-        view.onWindow = Self.configure
+        view.onWindow = { [compactBar] in Self.configure($0, compactBar: compactBar) }
         return view
     }
 
     func updateNSView(_ view: NSView, context: Context) {}
 
     @MainActor
-    static func configure(_ window: NSWindow) {
+    static func configure(_ window: NSWindow, compactBar: Bool) {
         window.isOpaque = false
         // Not quite clear: the window server passes a click on a fully
         // transparent pixel to the window below, so the pane gaps and the
@@ -245,7 +247,8 @@ private struct GlassWindowConfigurator: NSViewRepresentable {
         if window.toolbar == nil {
             window.toolbar = NSToolbar(identifier: "glass-window")
         }
-        window.toolbarStyle = .unified
+        // The compact bar is shorter and keeps the buttons nearer the corner.
+        window.toolbarStyle = compactBar ? .unifiedCompact : .unified
         // No title-bar separator: the panes run under the title bar, so its
         // hairline was drawn across the window's top and showed as a line in
         // each gap between the panes (owner, 2026-10-08).
@@ -264,8 +267,10 @@ private struct GlassWindowConfigurator: NSViewRepresentable {
 
 public extension View {
     /// Host this view in a floating glass window (see `GlassThreePane`).
-    func glassWindow() -> some View {
-        background(GlassWindowConfigurator().frame(width: 0, height: 0))
+    /// `compactBar` sets the window's buttons nearer its corner, in a
+    /// shorter title bar (the Chat app and the Apps Manager).
+    func glassWindow(compactBar: Bool = false) -> some View {
+        background(GlassWindowConfigurator(compactBar: compactBar).frame(width: 0, height: 0))
     }
 }
 

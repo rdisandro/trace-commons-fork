@@ -153,11 +153,11 @@ struct ChatWindowBar: View {
 
     /// From the window's top to the bar's controls, level with the window's
     /// buttons.
-    static let top = GlassTokens.Space.s5 + GlassTokens.Space.s1
+    static let top = GlassTokens.Space.s3
     /// From the window's top to the chat pane.
     static let height = top + GlassTokens.Size.control + GlassTokens.Space.s4
 
-    private static let buttonLeading = GlassTokens.Space.windowControlsWidth + GlassTokens.Space.s4
+    private static let buttonLeading = GlassTokens.Space.windowControlsWidth
 
     private var titleLeading: CGFloat {
         showsSidebar

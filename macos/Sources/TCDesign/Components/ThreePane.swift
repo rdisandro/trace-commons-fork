@@ -443,10 +443,7 @@ public struct GlassThreePane<Main: View, Map: View, Inspector: View>: View {
     /// catch and looks no wider; it leaves the main pane's scroller its
     /// edge. A click that never drags changes nothing.
     private func divider(main: CGFloat, windowWidth: CGFloat) -> some View {
-        Capsule()
-            .fill(GlassColor.textTertiary)
-            .frame(width: 3, height: 36)
-            .opacity(overDivider || dragMain != nil ? 0.6 : 0)
+        GlassDividerGrip(shown: overDivider || dragMain != nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
             .overlay {
@@ -585,6 +582,58 @@ private final class GlassWindowHost {
     /// Whether the window has been sized to its panes since it opened;
     /// until then a width it reports is the one it was put back at.
     var opened = false
+}
+
+/// The faint grip a divider shows while it is pointed at or dragged.
+private struct GlassDividerGrip: View {
+    let shown: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(GlassColor.textTertiary)
+            .frame(width: 3, height: 36)
+            .opacity(shown ? 0.6 : 0)
+    }
+}
+
+/// A divider that sets the width of the column before it, with the
+/// Monitor's grip, cursor and drag (`GlassThreePane`). Lay it over the seam;
+/// the drag never moves the window.
+public struct GlassColumnDivider: View {
+    @Binding private var width: CGFloat
+    private let range: ClosedRange<CGFloat>
+    private let onEnd: () -> Void
+    @State private var hovering = false
+    @State private var start: CGFloat?
+
+    /// `onEnd` runs once a drag that moved is let go.
+    public init(width: Binding<CGFloat>, in range: ClosedRange<CGFloat>, onEnd: @escaping () -> Void) {
+        _width = width
+        self.range = range
+        self.onEnd = onEnd
+    }
+
+    public var body: some View {
+        GlassDividerGrip(shown: hovering || start != nil)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .overlay {
+                if !GlassMaterial.paintsForCapture {
+                    GlassDividerHandle(
+                        onHover: { hovering = $0 },
+                        onDrag: { translation in
+                            let from = start ?? width
+                            start = from
+                            width = min(range.upperBound, max(range.lowerBound, from + translation))
+                        },
+                        onEnd: { _ in
+                            start = nil
+                            onEnd()
+                        })
+                }
+            }
+            .accessibilityHidden(true)
+    }
 }
 
 /// The divider's handle: the AppKit view under the gap beside the map that

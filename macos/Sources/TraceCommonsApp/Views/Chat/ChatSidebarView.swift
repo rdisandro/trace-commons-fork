@@ -2,12 +2,14 @@ import SwiftUI
 import TCDesign
 import TCShellCore
 
-/// Collapsible 256pt left sidebar of the Chat window:
+/// Collapsible left sidebar of the Chat window, 256pt wide unless the Chat
+/// app's divider has been dragged:
 /// wordmark + collapse control, New chat, live Search chats, grouped local
 /// thread list, pinned Gateway Monitor launcher card, and Account footer.
 struct ChatSidebarView: View {
     @EnvironmentObject private var model: AppModel
     @Bindable var store: ChatStore
+    let width: CGFloat
     let isCoreLoading: Bool
     let onCollapse: () -> Void
     let onSelectThread: (String) -> Void
@@ -56,13 +58,13 @@ struct ChatSidebarView: View {
             // pane is set into.
             sidebarColumn
                 .padding(GlassTokens.Space.s5)
-                .frame(width: GlassTokens.Size.chatSidebarWidth)
+                .frame(width: width)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
         } else {
             GlassPane(padding: GlassTokens.Space.s5) {
                 sidebarColumn
             }
-            .frame(width: GlassTokens.Size.chatSidebarWidth)
+            .frame(width: width)
         }
     }
 
@@ -81,7 +83,7 @@ struct ChatSidebarView: View {
                         action: onNewChat)
                 }
                 threadList
-                accountFooter
+                settingsFooter
             } else {
                 headerRow
                 newChatButton
@@ -268,25 +270,33 @@ struct ChatSidebarView: View {
         .disabled(disabled)
     }
 
-    // MARK: Account footer
+    // MARK: Footer
+
+    private var signInButton: some View {
+        NearAiSignInButton(
+            title: ChatWords.accountSignIn,
+            accessibilityName: model.managedText("sign_in_near_ai_accessibility"),
+            style: GlassButtonStyle(.glass, size: .inline)
+        ) {
+            Task { await model.signInToNearAI() }
+        }
+        .disabled(model.credentialBusy || (model.nearAiSigningIn && !model.canRestartNearAiBrowserSignIn))
+    }
+
+    /// The Chat app's footer (Ron, 2026-12-09): Settings in the corner, with
+    /// its name. The account is in Settings; only a sign-in the chat waits
+    /// for is offered here.
+    private var settingsFooter: some View {
+        HStack(spacing: GlassTokens.Space.s3) {
+            ChatSettingsRow(action: onOpenSettings)
+            if needsNearAiSignIn { signInButton }
+        }
+    }
 
     private var accountFooter: some View {
         HStack(spacing: GlassTokens.Space.s3) {
             if needsNearAiSignIn {
-                NearAiSignInButton(
-                    title: ChatWords.accountSignIn,
-                    accessibilityName: model.managedText("sign_in_near_ai_accessibility"),
-                    style: GlassButtonStyle(.glass, size: .inline)
-                ) {
-                    Task { await model.signInToNearAI() }
-                }
-                .disabled(model.credentialBusy || (model.nearAiSigningIn && !model.canRestartNearAiBrowserSignIn))
-                Spacer(minLength: GlassTokens.Space.s2)
-            } else if AppRole.current == .chat {
-                // The Chat app shows the account as a round avatar: its
-                // initials, or a placeholder without a name (Ron,
-                // 2026-12-08).
-                ChatAccountAvatar(name: model.status.accountLogin)
+                signInButton
                 Spacer(minLength: GlassTokens.Space.s2)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
@@ -310,6 +320,35 @@ struct ChatSidebarView: View {
                 small: true,
                 action: onOpenSettings)
         }
+    }
+}
+
+/// Settings as a row of the sidebar, with the chats' inset and hover.
+private struct ChatSettingsRow: View {
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: GlassTokens.Space.s4) {
+                GlassGlyphView(.gear)
+                    .accessibilityHidden(true)
+                Text(MonitorWords.table?.settingsTitle ?? "")
+                    .glassType(GlassTokens.TypeScale.label)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(GlassColor.textPrimary)
+            .padding(.horizontal, GlassTokens.Space.s3)
+            .frame(height: GlassTokens.Size.controlLarge)
+            .background(
+                RoundedRectangle(cornerRadius: GlassTokens.Radius.control, style: .continuous)
+                    .fill(hovering ? GlassTokens.Color.rowHover.color : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(GlassPressStyle())
+        .onHover { hovering = $0 }
     }
 }
 
@@ -452,45 +491,5 @@ private struct AroundChatPanesMask: Shape {
         // At its full width from the start: the window's edge uncovers it.
         return around.subtracting(
             pane(x: rect.maxX - receiptRoom, width: GlassTokens.Size.chatReceiptDrawerWidth))
-    }
-}
-
-/// The account as a round avatar (Ron, 2026-12-08): up to two initials
-/// taken from the account name, or a person placeholder when there is no
-/// name. Its name is the account name; with none it says nothing.
-struct ChatAccountAvatar: View {
-    let name: String?
-
-    var body: some View {
-        let initials = Self.initials(of: name)
-        ZStack {
-            Circle().fill(GlassTokens.Color.tintNeutral.color)
-            if let initials {
-                Text(verbatim: initials)
-                    .glassType(GlassTokens.TypeScale.label)
-                    .foregroundStyle(GlassColor.textSecondary)
-            } else {
-                Image(systemName: "person.fill")
-                    .glassGlyph(12, weight: .regular)
-                    .foregroundStyle(GlassColor.textSecondary)
-            }
-        }
-        .frame(width: GlassTokens.Size.controlLarge, height: GlassTokens.Size.controlLarge)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: name ?? ""))
-        .accessibilityHidden(initials == nil)
-    }
-
-    /// The first letters of the name's first two words. An email keeps
-    /// only what comes before its @, and a NEAR account drops its `.near`.
-    static func initials(of name: String?) -> String? {
-        guard var base = name?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty else {
-            return nil
-        }
-        if let at = base.firstIndex(of: "@") { base = String(base[..<at]) }
-        if base.lowercased().hasSuffix(".near") { base = String(base.dropLast(5)) }
-        let words = base.split(whereSeparator: { " ._-".contains($0) })
-        let letters = words.prefix(2).compactMap { $0.first(where: \.isLetter) }
-        return letters.isEmpty ? nil : String(letters).uppercased()
     }
 }

@@ -149,6 +149,7 @@ struct ChatTopBarView: View {
 struct ChatWindowBar: View {
     let title: String
     let showsSidebar: Bool
+    let sidebarWidth: CGFloat
     let onToggleSidebar: () -> Void
 
     /// From the window's top to the bar's controls, level with the window's
@@ -161,7 +162,7 @@ struct ChatWindowBar: View {
 
     private var titleLeading: CGFloat {
         showsSidebar
-            ? GlassTokens.Size.chatSidebarWidth + GlassTokens.Space.s6
+            ? sidebarWidth + GlassTokens.Space.s6
             : Self.buttonLeading + GlassTokens.Size.control + GlassTokens.Space.s4
     }
 

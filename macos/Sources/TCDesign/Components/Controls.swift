@@ -1411,7 +1411,10 @@ struct GlassTemporaryChatGlyph: View {
         GlassChatBubble()
             .stroke(style: StrokeStyle(
                 lineWidth: 1.4 * unit, lineCap: .round, lineJoin: .round,
-                dash: [1.9 * unit, 1.7 * unit]))
+                // Seven dashes to the 42.6 outline, so they meet evenly where it
+                // closes. The round caps take 1.4 of each gap: drawn, a dash
+                // is 4.2 long and a gap 1.9 (Ron, 2026-12-09).
+                dash: [2.8 * unit, 3.284 * unit]))
             .frame(width: side, height: side)
             .accessibilityHidden(true)
     }

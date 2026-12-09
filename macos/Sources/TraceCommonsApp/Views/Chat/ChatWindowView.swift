@@ -19,6 +19,10 @@ struct ChatWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("chat.showsSidebar") private var showsSidebar = true
+    /// The Chat app's sidebar width, as its divider was last left.
+    @AppStorage("chat.sidebarWidth") private var keptSidebarWidth = Double(GlassTokens.Size.chatSidebarWidth)
+    /// The width while the divider is dragged; nil between drags.
+    @State private var draggedSidebarWidth: CGFloat?
     @State private var store = ChatStore(client: nil)
     @State private var threadPendingDelete: DaemonData.ChatThreadSummary?
     @State private var threadPendingRename: DaemonData.ChatThreadSummary?
@@ -92,16 +96,20 @@ struct ChatWindowView: View {
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                         .background {
                             ChatWindowBacking(
-                                paneLeading: showsSidebar ? GlassTokens.Size.chatSidebarWidth : chatPaneInset,
+                                paneLeading: showsSidebar ? sidebarWidth : chatPaneInset,
                                 paneTop: chatPaneTop, inset: chatPaneInset, receiptRoom: room)
                         }
                         .overlay(alignment: .topLeading) {
                             ChatWindowBar(
                                 title: store.activeThread?.title ?? ChatWords.newChat,
                                 showsSidebar: showsSidebar,
+                                sidebarWidth: sidebarWidth,
                                 onToggleSidebar: { toggleSidebar(!showsSidebar) })
                                 // Clear of the receipt's own title.
                                 .padding(.trailing, room)
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if showsSidebar { sidebarDivider }
                         }
                 }
                 .background(GlassWindowProbe { receiptRoom.attach($0) }.frame(width: 0, height: 0))
@@ -209,6 +217,7 @@ struct ChatWindowView: View {
             if showsSidebar {
                 ChatSidebarView(
                     store: store,
+                    width: sidebarWidth,
                     isCoreLoading: isCoreLoading,
                     onCollapse: { toggleSidebar(false) },
                     onSelectThread: { threadId in
@@ -254,6 +263,32 @@ struct ChatWindowView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
+    }
+
+    /// From the settings navigation's width to the receipt's. The Gateway's
+    /// sidebar keeps its one width.
+    private static let sidebarWidths = GlassTokens.Size.modalNavWidth...GlassTokens.Size.chatReceiptDrawerWidth
+
+    private var sidebarWidth: CGFloat {
+        guard AppRole.current == .chat else { return GlassTokens.Size.chatSidebarWidth }
+        let width = draggedSidebarWidth ?? CGFloat(keptSidebarWidth)
+        return min(Self.sidebarWidths.upperBound, max(Self.sidebarWidths.lowerBound, width))
+    }
+
+    /// Over the seam between the sidebar and the chat pane: drag it to set
+    /// the sidebar's width (Ron, 2026-12-09).
+    private var sidebarDivider: some View {
+        GlassColumnDivider(
+            width: Binding(get: { sidebarWidth }, set: { draggedSidebarWidth = $0 }),
+            in: Self.sidebarWidths
+        ) {
+            keptSidebarWidth = Double(sidebarWidth)
+            draggedSidebarWidth = nil
+        }
+        .frame(width: GlassTokens.Space.s4)
+        .padding(.top, chatPaneTop)
+        .padding(.bottom, chatPaneInset)
+        .padding(.leading, sidebarWidth - GlassTokens.Space.s4 / 2)
     }
 
     private var receiptPanel: some View {

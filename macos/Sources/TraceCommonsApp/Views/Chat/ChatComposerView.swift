@@ -283,17 +283,32 @@ struct ChatComposerView: View {
                 .buttonStyle(GlassButtonStyle(.destructive, size: .inline))
                 .disabled(store.isStopping)
                 .accessibilityLabel(ChatWords.stopAccessibility)
+            } else if AppRole.current == .chat {
+                // The Chat app's Send is a round button with the arrow
+                // alone, the size of the round buttons beside it, on the
+                // primary button's fill (Ron, 2026-12-08); the words are
+                // its name.
+                Button {
+                    Task { await store.send() }
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .glassGlyph(13, weight: .semibold)
+                        .foregroundStyle(GlassTokens.Color.textOnAccent.color)
+                        .frame(width: GlassTokens.Size.controlLarge, height: GlassTokens.Size.controlLarge)
+                        .background(Circle().fill(GlassTokens.Gradient.ctaFill.linear))
+                        .contentShape(Circle())
+                        .opacity(canSend ? 1 : GlassTokens.Opacity.disabled)
+                }
+                .buttonStyle(GlassPressStyle())
+                .disabled(!canSend)
+                .accessibilityLabel(ChatWords.sendAccessibility)
             } else {
                 Button {
                     Task { await store.send() }
                 } label: {
                     HStack(spacing: GlassTokens.Space.s2) {
-                        // The Chat app's Send is the arrow alone (Ron,
-                        // 2026-12-08); the words are its name.
-                        if AppRole.current != .chat {
-                            Text(ChatWords.send)
-                                .lineLimit(1)
-                        }
+                        Text(ChatWords.send)
+                            .lineLimit(1)
                         Image(systemName: "arrow.up")
                             .glassGlyph(11, weight: .semibold)
                             .accessibilityHidden(true)

@@ -8,6 +8,11 @@ wording. Do not add one from memory.
 
 - A list item that carries an action sits in its own card; rows never sit
   bare on a window. (Ron, 2026-12-08, on the Apps Manager concept.)
+- The Chat app's chat pane is milled into the window: it stands 8pt in from
+  the window's edge on a darker frame, and its lip is a tight, soft wall of
+  shade a few points wide, deeper at the top and sides. No lit line, and no
+  gradient that reaches the pane's content. (Ron, 2026-12-08; wording
+  confirmed the same day. Tokens: `shadow.chatPaneRidge`, `space.s4`.)
 
 ## Where things live
 

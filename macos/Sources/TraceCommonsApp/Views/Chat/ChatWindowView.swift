@@ -159,6 +159,12 @@ struct ChatWindowView: View {
             minHeight: GlassTokens.Size.chatWindowMinHeight)
         .glassWindow()
         .modifier(TermsHoldPresenter())
+        .glassModal(isPresented: Binding(
+            get: { AppRole.current == .chat && navigation.settingsRequest != nil },
+            set: { if !$0 { navigation.settingsRequest = nil } })
+        ) {
+            ChatSettingsDialog(store: store, onClose: { navigation.settingsRequest = nil })
+        }
         .glassModalHost()
         .environment(\.glassModalCloseLabel, MonitorWords.table?.close ?? "")
         .glassModal(item: $threadPendingDelete) { thread in
@@ -381,7 +387,8 @@ struct ChatWindowView: View {
 
     private func openSettingsWindow() {
         navigation.requestSettings(at: .privateAI)
-        openWindow(id: WindowID.settings)
+        // The Chat app's Settings is the dialog over this window.
+        if AppRole.current != .chat { openWindow(id: WindowID.settings) }
     }
 
     private func consumePendingChatThread() {

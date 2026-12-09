@@ -307,20 +307,6 @@ public struct GlassRoundButton: View {
     private let action: () -> Void
     @Environment(\.glassBareControls) private var bare
 
-    init(
-        _ label: String, icon: GlassIcon, small: Bool, opticalOffset: CGSize, symbolRotation: Angle = .zero,
-        isOn: Bool? = nil, help: String? = nil, action: @escaping () -> Void
-    ) {
-        self.label = label
-        self.icon = icon
-        self.small = small
-        self.opticalOffset = opticalOffset
-        self.symbolRotation = symbolRotation
-        self.isOn = isOn
-        self.help = help
-        self.action = action
-    }
-
     /// The glyph's size at each button size.
     static func symbolSize(small: Bool) -> CGFloat { small ? 11 : 13 }
 
@@ -368,9 +354,23 @@ public extension View {
     }
 }
 
-/// A round button's public initializers and its toggle state (`isOn`),
+/// A round button's initializers and its toggle state (`isOn`),
 /// kept apart so the button's own body reads first.
 extension GlassRoundButton {
+    init(
+        _ label: String, icon: GlassIcon, small: Bool, opticalOffset: CGSize, symbolRotation: Angle = .zero,
+        isOn: Bool? = nil, help: String? = nil, action: @escaping () -> Void
+    ) {
+        self.label = label
+        self.icon = icon
+        self.small = small
+        self.opticalOffset = opticalOffset
+        self.symbolRotation = symbolRotation
+        self.isOn = isOn
+        self.help = help
+        self.action = action
+    }
+
     public init(
         _ label: String, systemImage: String, small: Bool = false, isOn: Bool? = nil, help: String? = nil,
         action: @escaping () -> Void

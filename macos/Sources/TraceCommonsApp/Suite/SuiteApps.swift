@@ -335,7 +335,6 @@ enum SuiteStatusItem {
 
 struct NearAIChatShell: App {
     @State private var model = AppModel()
-    @State private var compute = ComputeModel()
     @State private var navigation = MainWindowNavigation()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
@@ -355,8 +354,6 @@ struct NearAIChatShell: App {
         .defaultSize(width: GlassTokens.Size.chatWindowWidth, height: GlassTokens.Size.chatWindowHeight)
         .windowResizability(.contentMinSize)
         .commands { ChatAppCommands(navigation: navigation) }
-
-        SettingsScene(model: model, compute: compute, navigation: navigation)
 
         AboutScene()
     }
@@ -381,7 +378,7 @@ private struct ChatAppLaunch: ViewModifier {
                     openWindow(id: WindowID.chat)
                 case .settings(let section):
                     navigation.requestSettings(at: section)
-                    openWindow(id: WindowID.settings)
+                    openWindow(id: WindowID.chat)
                 default:
                     // A Gateway place: the Gateway, or the Apps Manager,
                     // where it can be installed.
@@ -414,6 +411,8 @@ struct ChatAppCommands: Commands {
     }
 }
 
+/// The Chat app's Settings is a dialog over its window
+/// (`ChatSettingsDialog`), so this opens the window.
 private struct ChatSettingsButton: View {
     let navigation: MainWindowNavigation
     @Environment(\.openWindow) private var openWindow
@@ -421,7 +420,7 @@ private struct ChatSettingsButton: View {
     var body: some View {
         Button(MonitorWords.table?.settings ?? "") {
             navigation.requestSettings()
-            openWindow(id: WindowID.settings)
+            openWindow(id: WindowID.chat)
         }
         .keyboardShortcut(",", modifiers: .command)
     }

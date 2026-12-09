@@ -392,9 +392,13 @@ private struct PanelSurface: ViewModifier {
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGSize.self, of: \.size) { contentSize = $0 }
                 .background {
-                    // Full bleed, rounded as the window is.
+                    // Full bleed and square, with no edge of its own: the
+                    // system window rounds it and draws the only rim. A
+                    // pane rounded here never matched the window's corner,
+                    // and the window's glass showed round it as a second
+                    // container (Ron, 2026-12-09).
                     Color.clear
-                        .glassTier(.pane, radius: GlassTokens.Radius.menuPanel)
+                        .glassTier(.pane, radius: 0, edge: [])
                         .ignoresSafeArea()
                 }
                 .background(MenuBarMaterialMask().frame(width: 0, height: 0))

@@ -54,7 +54,8 @@ public enum GlassPaneInsets {
     }
 }
 
-/// Popover tier: the menu-bar panel, floating menus.
+/// What a system `.popover` holds, on the popover's own frame tinted with
+/// the popover fill (`glassPopoverSurface`).
 ///
 /// One container for VoiceOver. Escape calls `onDismiss`; whoever presents
 /// the popover closes it there and puts focus back on the control that
@@ -71,7 +72,7 @@ public struct GlassPopover<Content: View>: View {
     public var body: some View {
         content
             .padding(GlassTokens.Space.s5)
-            .glassSurface(.popover, floating: true)
+            .glassPopoverSurface()
             .focusSection()
             .onExitCommand { onDismiss?() }
             .accessibilityElement(children: .contain)
@@ -127,7 +128,7 @@ public struct GlassMenu<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(5)
             .frame(minWidth: 220, alignment: .leading)
-            .glassSurface(.menu, floating: true)
+            .glassPopoverSurface(.menu)
             .focusSection()
             .onExitCommand { onDismiss?() }
             .accessibilityElement(children: .contain)

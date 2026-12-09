@@ -13,6 +13,7 @@ wording. Do not add one from memory.
   shade a few points wide, deeper at the top and sides. No lit line, and no
   gradient that reaches the pane's content. (Ron, 2026-12-08; wording
   confirmed the same day. Tokens: `shadow.chatPaneRidge`, `space.s4`.)
+- A popover, menu or panel that macOS frames is one surface: our tint fills the system's frame edge to edge, arrow included, and we draw no card, corner or rim inside it. (Ron, 2026-12-09; wording confirmed the same day. Code: `glassPopoverSurface`; tokens: `popoverFill`, `menuFill`.)
 
 ## Where things live
 

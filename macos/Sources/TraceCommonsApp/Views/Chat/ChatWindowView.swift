@@ -114,7 +114,8 @@ struct ChatWindowView: View {
             // (Ron, 2026-12-08), and from its leading edge too when no
             // sidebar is beside it.
             mainChatPane
-                .padding([.top, .trailing, .bottom], chatPaneInset)
+                .padding([.trailing, .bottom], chatPaneInset)
+                .padding(.top, chatPaneTop)
                 .padding(.leading, showsSidebar ? 0 : chatPaneInset)
 
             if store.inspectedReceiptMessageId != nil {
@@ -132,11 +133,26 @@ struct ChatWindowView: View {
             if AppRole.current == .chat {
                 ChatWindowBacking(
                     paneLeading: showsSidebar ? GlassTokens.Size.chatSidebarWidth : chatPaneInset,
+                    paneTop: chatPaneTop,
                     inset: chatPaneInset,
                     besidePane: store.inspectedReceiptMessageId != nil
                         ? chatPaneInset + GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : nil)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if AppRole.current == .chat, !showsSidebar {
+                ChatWindowBar(
+                    title: store.activeThread?.title ?? ChatWords.newChat,
+                    onExpandSidebar: { toggleSidebar(true) })
+                    // Clear of a receipt drawer beside the chat pane.
+                    .padding(.trailing, store.inspectedReceiptMessageId != nil
+                        ? GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : 0)
+                    .transition(.opacity)
+            }
+        }
+        // The Chat app's standalone buttons have no containers (Ron,
+        // 2026-12-09).
+        .environment(\.glassBareControls, AppRole.current == .chat)
         .animation(GlassMotion.standard(reduceMotion), value: store.inspectedReceiptMessageId != nil)
         .frame(
             minWidth: GlassTokens.Size.chatWindowMinWidth,
@@ -228,6 +244,13 @@ struct ChatWindowView: View {
         AppRole.current == .chat ? GlassTokens.Space.s4 : 0
     }
 
+    /// From the window's top to the chat pane. In the Chat app with its
+    /// sidebar hidden, the window's buttons, the sidebar button and the
+    /// title sit above the pane (Ron, 2026-12-09).
+    private var chatPaneTop: CGFloat {
+        AppRole.current == .chat && !showsSidebar ? ChatWindowBar.height : chatPaneInset
+    }
+
     private var mainChatPane: some View {
         GlassPane(padding: 0, edge: chatPaneEdge) {
             VStack(spacing: 0) {
@@ -250,8 +273,7 @@ struct ChatWindowView: View {
                     onInspectReceipt: inspectTopBarReceipt,
                     onToggleTemporary: { store.setTemporaryChat(!store.isTemporaryActive) },
                     onOpenMonitor: { OpenMonitor.request(.home(.overview)) },
-                    onSplitView: tileWithMonitor,
-                    threadTitle: store.activeThread?.title)
+                    onSplitView: tileWithMonitor)
 
                 statusBannerLayer
 

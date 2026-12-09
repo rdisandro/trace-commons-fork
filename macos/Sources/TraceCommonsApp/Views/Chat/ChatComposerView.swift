@@ -81,7 +81,9 @@ struct ChatComposerView: View {
 
                     toolbarRow
 
-                    if store.isCollectTraceOn {
+                    // The Chat app draws neither line (Ron, 2026-12-08 and
+                    // 2026-12-09); the switch's tooltip says the same.
+                    if store.isCollectTraceOn, AppRole.current != .chat {
                         Text(ChatWords.collectTraceHint)
                             .glassType(GlassTokens.TypeScale.caption)
                             .foregroundStyle(GlassColor.textTertiary)
@@ -284,19 +286,16 @@ struct ChatComposerView: View {
                 .disabled(store.isStopping)
                 .accessibilityLabel(ChatWords.stopAccessibility)
             } else if AppRole.current == .chat {
-                // The Chat app's Send is a round button with the arrow
-                // alone, the size of the round buttons beside it, on the
-                // primary button's fill (Ron, 2026-12-08); the words are
-                // its name.
+                // The Chat app's Send is the arrow alone, with no container
+                // (Ron, 2026-12-09), in the accent; the words are its name.
                 Button {
                     Task { await store.send() }
                 } label: {
                     Image(systemName: "arrow.up")
                         .glassGlyph(13, weight: .semibold)
-                        .foregroundStyle(GlassTokens.Color.textOnAccent.color)
+                        .foregroundStyle(canSend ? GlassTokens.Color.controlSelected.color : GlassColor.textPrimary)
                         .frame(width: GlassTokens.Size.controlLarge, height: GlassTokens.Size.controlLarge)
-                        .background(Circle().fill(GlassTokens.Gradient.ctaFill.linear))
-                        .contentShape(Circle())
+                        .glassBareControl(in: Circle())
                         .opacity(canSend ? 1 : GlassTokens.Opacity.disabled)
                 }
                 .buttonStyle(GlassPressStyle())

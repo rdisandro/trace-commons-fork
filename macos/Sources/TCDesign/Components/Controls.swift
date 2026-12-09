@@ -261,6 +261,9 @@ public enum GlassIcon: Sendable, Equatable {
     /// A chat bubble drawn with a dashed outline: a temporary chat (fork;
     /// Ron, 2026-12-08). No SF Symbol draws one.
     case temporaryChat
+    /// A window with a sidebar, in outline: a rounded frame and its divider,
+    /// without the SF Symbol's rows of detail (fork; Ron, 2026-12-09).
+    case sidebar
 }
 
 /// The icon inside an icon-only control: an SF Symbol at `symbolSize`, or a
@@ -275,6 +278,9 @@ private struct GlassIconView: View {
         case let .symbol(name): Image(systemName: name).glassGlyph(symbolSize, weight: weight)
         case let .glyph(glyph): GlassGlyphView(glyph)
         case .temporaryChat: GlassTemporaryChatGlyph(side: symbolSize + 2)
+        // Drawn on 16 units, wider than tall; at +4 it stands as tall as
+        // the symbols beside it.
+        case .sidebar: GlassSidebarGlyph(side: symbolSize + 4)
         }
     }
 }
@@ -299,6 +305,7 @@ public struct GlassRoundButton: View {
     private let opticalOffset: CGSize
     private let symbolRotation: Angle
     private let action: () -> Void
+    @Environment(\.glassBareControls) private var bare
 
     init(
         _ label: String, icon: GlassIcon, small: Bool, opticalOffset: CGSize, symbolRotation: Angle = .zero,
@@ -321,18 +328,43 @@ public struct GlassRoundButton: View {
         let side = small ? GlassTokens.Size.control : GlassTokens.Size.controlLarge
         let scale = Self.symbolSize(small: small) / Self.symbolSize(small: false)
         Button(action: action) {
-            GlassIconView(icon: icon, symbolSize: Self.symbolSize(small: small), weight: .medium)
+            let glyph = GlassIconView(icon: icon, symbolSize: Self.symbolSize(small: small), weight: .medium)
                 .rotationEffect(symbolRotation)
                 .offset(x: opticalOffset.width * scale, y: opticalOffset.height * scale)
-                .foregroundStyle(Self.onGlyph(isOn: isOn)?.color ?? GlassColor.textPrimary)
-                .frame(width: side, height: side)
-                .background(Circle().fill(Self.fill(isOn: isOn)?.color ?? .clear))
-                .glassSurface(.control, radius: side / 2, hover: GlassTokens.Color.controlHover)
+            if bare {
+                glyph
+                    .foregroundStyle(isOn == true ? GlassTokens.Color.controlSelected.color : GlassColor.textPrimary)
+                    .frame(width: side, height: side)
+                    .glassBareControl(in: Circle())
+            } else {
+                glyph
+                    .foregroundStyle(Self.onGlyph(isOn: isOn)?.color ?? GlassColor.textPrimary)
+                    .frame(width: side, height: side)
+                    .background(Circle().fill(Self.fill(isOn: isOn)?.color ?? .clear))
+                    .glassSurface(.control, radius: side / 2, hover: GlassTokens.Color.controlHover)
+            }
         }
         .buttonStyle(GlassPressStyle())
         .accessibilityLabel(label)
         .accessibilityAddTraits(Self.traits(isOn: isOn))
         .help(help ?? label)
+    }
+}
+
+public extension EnvironmentValues {
+    /// Round buttons drawn as their icon alone, with no fill at rest (the
+    /// Chat app; Ron, 2026-12-09). A toggle that is on takes the accent as
+    /// its ink instead of the selected fill.
+    @Entry var glassBareControls: Bool = false
+}
+
+public extension View {
+    /// A control with no container: nothing at rest, the control hover in
+    /// `shape` under the pointer, and the press wash.
+    func glassBareControl<S: Shape>(in shape: S) -> some View {
+        glassPressedWash(shape)
+            .glassHover(GlassTokens.Color.controlHover, in: shape)
+            .contentShape(shape)
     }
 }
 
@@ -1397,6 +1429,31 @@ struct GlassTemporaryChatGlyph: View {
             path.addQuadCurve(to: p(left, bottom - radius + 1), control: p(left + 0.4, bottom))
             path.addArc(tangent1End: p(left, top), tangent2End: p(right, top), radius: radius * unit)
             path.closeSubpath()
+            return path
+        }
+    }
+}
+
+/// The sidebar button's icon: a rounded frame with a divider, nothing more
+/// (`GlassIcon.sidebar`).
+struct GlassSidebarGlyph: View {
+    let side: CGFloat
+
+    var body: some View {
+        Frame()
+            .stroke(style: StrokeStyle(lineWidth: 1.3 * side / 16, lineCap: .round, lineJoin: .round))
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+
+    private struct Frame: Shape {
+        func path(in rect: CGRect) -> Path {
+            let unit = rect.width / 16
+            let box = CGRect(
+                x: rect.minX + 1.5 * unit, y: rect.minY + 3 * unit, width: 13 * unit, height: 10 * unit)
+            var path = Path(roundedRect: box, cornerRadius: 2.75 * unit, style: .continuous)
+            path.move(to: CGPoint(x: box.minX + 4.5 * unit, y: box.minY))
+            path.addLine(to: CGPoint(x: box.minX + 4.5 * unit, y: box.maxY))
             return path
         }
     }

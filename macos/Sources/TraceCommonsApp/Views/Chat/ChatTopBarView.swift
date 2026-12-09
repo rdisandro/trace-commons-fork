@@ -26,9 +26,6 @@ struct ChatTopBarView: View {
     let onToggleTemporary: () -> Void
     let onOpenMonitor: () -> Void
     let onSplitView: () -> Void
-    /// The open conversation's title, drawn in the Chat app's header.
-    var threadTitle: String? = nil
-
     /// The Chat app says nothing under its top bar when Temporary is on:
     /// the toggle's own state and tooltip carry it (Ron, 2026-12-08).
     private var showsTemporaryHint: Bool { isTemporary && AppRole.current != .chat }
@@ -36,7 +33,8 @@ struct ChatTopBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
             HStack(spacing: GlassTokens.Space.s3) {
-                if !showsSidebar {
+                // The Chat app's sit above the pane (`ChatWindowBar`).
+                if !showsSidebar, AppRole.current != .chat {
                     Color.clear
                         .frame(width: GlassTokens.Space.windowControlsWidth, height: 1)
                         .accessibilityHidden(true)
@@ -48,28 +46,9 @@ struct ChatTopBarView: View {
                         action: onExpandSidebar)
                 }
 
-                if AppRole.current == .chat {
-                    // The title shows only while the sidebar is hidden: the
-                    // sidebar's selected row names the chat otherwise (Ron,
-                    // 2026-12-08).
-                    if !showsSidebar {
-                    // The Chat app's header names the conversation; its
-                    // model picker is in the composer (Private Chat
-                    // reference).
-                    // Smaller and not bold (Ron, 2026-12-08).
-                    Text(verbatim: threadTitle ?? ChatWords.newChat)
-                        .glassType(GlassTokens.TypeScale.title.weight(.regular))
-                        .foregroundStyle(GlassColor.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        // In a pill, on the control fill of the round
-                        // buttons around it (Ron, 2026-12-08).
-                        .padding(.horizontal, GlassTokens.Space.s6)
-                        .frame(minHeight: GlassTokens.Size.controlLarge)
-                        .glassSurface(.control, radius: GlassTokens.Size.controlLarge / 2)
-                        .accessibilityAddTraits(.isHeader)
-                    }
-                } else {
+                // The Chat app's model picker is in the composer (Private Chat
+                // reference).
+                if AppRole.current != .chat {
                     ChatModelPickerView(
                         catalog: catalog,
                         selectedModelId: selectedModelId,
@@ -159,5 +138,38 @@ struct ChatTopBarView: View {
             // 2026-12-08).
             if AppRole.current != .chat { GlassHairline(GlassTokens.Color.rule.color) }
         }
+    }
+}
+
+/// The Chat app's bar above the chat pane while the sidebar is hidden (Ron,
+/// 2026-12-09): the sidebar button and the chat's title after the window's
+/// own buttons, on the window's backing, neither in a container. With the
+/// sidebar open its header carries the button, and its selected row names
+/// the chat.
+struct ChatWindowBar: View {
+    let title: String
+    let onExpandSidebar: () -> Void
+
+    /// From the window's top to the bar's controls, as in the sidebar's
+    /// header, so the button stays level with the window's buttons.
+    static let top = GlassTokens.Space.s5 + GlassTokens.Space.s1
+    /// From the window's top to the chat pane.
+    static let height = top + GlassTokens.Size.control + GlassTokens.Space.s4
+
+    var body: some View {
+        HStack(spacing: GlassTokens.Space.s4) {
+            GlassRoundButton(
+                ChatWords.expandSidebarAccessibility, icon: .sidebar, small: true, action: onExpandSidebar)
+            Text(verbatim: title)
+                .glassType(GlassTokens.TypeScale.title.weight(.regular))
+                .foregroundStyle(GlassColor.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .frame(height: GlassTokens.Size.control)
+        .padding(.top, Self.top)
+        .padding(.leading, GlassTokens.Space.windowControlsWidth + GlassTokens.Space.s4)
+        .padding(.trailing, GlassTokens.Space.s8)
     }
 }

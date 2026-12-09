@@ -106,7 +106,7 @@ struct ChatSidebarView: View {
                 Spacer(minLength: 0)
                 GlassRoundButton(
                     ChatWords.collapseSidebarAccessibility,
-                    systemImage: "sidebar.left",
+                    icon: .sidebar,
                     small: true,
                     action: onCollapse)
             }
@@ -412,7 +412,10 @@ private struct ChatThreadRow: View {
 struct ChatWindowBacking: View {
     /// From the window's leading edge to the chat pane's.
     let paneLeading: CGFloat
-    /// The frame's width on the pane's other three sides.
+    /// From the window's top to the chat pane's: the frame's width, or the
+    /// window bar's height while that shows.
+    let paneTop: CGFloat
+    /// The frame's width on the pane's other sides.
     let inset: CGFloat
     /// From the chat pane's trailing edge to the window's when a pane
     /// stands beside it; nil when the chat pane is the last.
@@ -424,7 +427,7 @@ struct ChatWindowBacking: View {
         }
         .mask(
             AroundChatPaneMask(
-                paneLeading: paneLeading, inset: inset, besidePane: besidePane ?? 0,
+                paneLeading: paneLeading, paneTop: paneTop, inset: inset, besidePane: besidePane ?? 0,
                 radius: GlassTokens.Radius.pane))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -435,14 +438,16 @@ struct ChatWindowBacking: View {
 /// room of a pane beside it.
 private struct AroundChatPaneMask: Shape {
     var paneLeading: CGFloat
+    var paneTop: CGFloat
     let inset: CGFloat
     var besidePane: CGFloat
     let radius: CGFloat
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(paneLeading, besidePane) }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(paneLeading, paneTop), besidePane) }
         set {
-            paneLeading = newValue.first
+            paneLeading = newValue.first.first
+            paneTop = newValue.first.second
             besidePane = newValue.second
         }
     }
@@ -450,17 +455,17 @@ private struct AroundChatPaneMask: Shape {
     func path(in rect: CGRect) -> Path {
         let trailing = besidePane > 0 ? besidePane : inset
         let paneRect = CGRect(
-            x: rect.minX + paneLeading, y: rect.minY + inset,
+            x: rect.minX + paneLeading, y: rect.minY + paneTop,
             width: max(0, rect.width - paneLeading - trailing),
-            height: max(0, rect.height - inset * 2))
-        var cut = Path(roundedRect: paneRect, cornerRadius: radius, style: .continuous)
-        if besidePane > 0 {
-            // From the middle of the chat pane's trailing corners on.
-            cut.addRect(CGRect(
-                x: paneRect.maxX - radius, y: rect.minY,
-                width: rect.maxX - paneRect.maxX + radius, height: rect.height))
-        }
-        return Path(rect).subtracting(cut)
+            height: max(0, rect.height - paneTop - inset))
+        let cut = Path(roundedRect: paneRect, cornerRadius: radius, style: .continuous)
+        // With a pane beside the chat pane, the frame closes round the chat
+        // pane and ends there, rounded as the window is.
+        guard besidePane > 0 else { return Path(rect).subtracting(cut) }
+        let outer = CGRect(
+            x: rect.minX, y: rect.minY, width: min(rect.width, paneRect.maxX + inset - rect.minX),
+            height: rect.height)
+        return Path(roundedRect: outer, cornerRadius: radius, style: .continuous).subtracting(cut)
     }
 }
 

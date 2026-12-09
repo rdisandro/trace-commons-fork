@@ -110,7 +110,12 @@ struct ChatWindowView: View {
             }
 
             // Drawn after the sidebar, so it lies over the sidebar's backing.
+            // In the Chat app the pane stands in from the window's edge
+            // (Ron, 2026-12-08), and from its leading edge too when no
+            // sidebar is beside it.
             mainChatPane
+                .padding([.top, .trailing, .bottom], chatPaneInset)
+                .padding(.leading, showsSidebar ? 0 : chatPaneInset)
 
             if store.inspectedReceiptMessageId != nil {
                 AttestationReceiptDrawer(
@@ -121,6 +126,15 @@ struct ChatWindowView: View {
                     onOpenLedger: { OpenMonitor.request(.inference) })
                     .padding(.leading, GlassTokens.Space.paneGap)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .background {
+            if AppRole.current == .chat {
+                ChatWindowBacking(
+                    paneLeading: showsSidebar ? GlassTokens.Size.chatSidebarWidth : chatPaneInset,
+                    inset: chatPaneInset,
+                    besidePane: store.inspectedReceiptMessageId != nil
+                        ? chatPaneInset + GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : nil)
             }
         }
         .animation(GlassMotion.standard(reduceMotion), value: store.inspectedReceiptMessageId != nil)
@@ -207,6 +221,11 @@ struct ChatWindowView: View {
     /// pane edge.
     private var chatPaneEdge: [GlassShadow]? {
         AppRole.current == .chat ? GlassTokens.Shadow.chatPaneRidge : nil
+    }
+
+    /// How far the Chat app's pane stands in from the window's edge.
+    private var chatPaneInset: CGFloat {
+        AppRole.current == .chat ? GlassTokens.Space.s2 : 0
     }
 
     private var mainChatPane: some View {

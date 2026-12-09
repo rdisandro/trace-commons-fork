@@ -51,14 +51,13 @@ struct ChatSidebarView: View {
     var body: some View {
         if AppRole.current == .chat {
             // Ron, 2026-12-08: in the Chat app the sidebar is one piece with
-            // the chat pane. It has no pane of its own: it sits on a darker
-            // backing that runs under the pane's leading edge, so the pane
-            // reads as lying on top of it.
+            // the chat pane. It has no pane of its own: it sits on the
+            // window's darker backing (`ChatWindowBacking`), which the chat
+            // pane is set into.
             sidebarColumn
                 .padding(GlassTokens.Space.s5)
                 .frame(width: GlassTokens.Size.chatSidebarWidth)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
-                .background(alignment: .leading) { ChatSidebarBacking() }
         } else {
             GlassPane(padding: GlassTokens.Space.s5) {
                 sidebarColumn
@@ -366,40 +365,65 @@ private struct ChatThreadRow: View {
     }
 }
 
-/// The Chat app's sidebar backing (Ron, 2026-12-08): a pane that comes out
-/// from behind the chat pane rather than floating beside it.
+/// The Chat app's window backing (Ron, 2026-12-08): the surface the sidebar
+/// lies on and the chat pane is set into, so it shows as the sidebar and as
+/// a narrow frame round the pane.
 ///
-/// It is a pane, darkened with the well fill so it reads as recessed, and
-/// runs under the chat pane's leading edge. Everything the chat pane covers
-/// is cut away, leaving only the two corners outside the pane's rounded
-/// ones: the pane's own glass never samples a second glass under it (never
-/// glass on glass).
-private struct ChatSidebarBacking: View {
+/// It is a pane, darkened with the well fill so it reads as recessed.
+/// Everything the chat pane covers is cut away, and so is whatever lies
+/// past the pane's trailing edge when another pane stands there: no glass
+/// ever samples a second glass under it (never glass on glass).
+struct ChatWindowBacking: View {
+    /// From the window's leading edge to the chat pane's.
+    let paneLeading: CGFloat
+    /// The frame's width on the pane's other three sides.
+    let inset: CGFloat
+    /// From the chat pane's trailing edge to the window's when a pane
+    /// stands beside it; nil when the chat pane is the last.
+    let besidePane: CGFloat?
+
     var body: some View {
-        let radius = GlassTokens.Radius.pane
-        let visibleWidth = GlassTokens.Size.chatSidebarWidth
         GlassPane(padding: 0) {
             Rectangle().fill(GlassTokens.Color.wellFill.color)
         }
-        .frame(width: visibleWidth + 2 * radius)
-        .mask(UnderChatPaneMask(visibleWidth: visibleWidth, radius: radius))
+        .mask(
+            AroundChatPaneMask(
+                paneLeading: paneLeading, inset: inset, besidePane: besidePane ?? 0,
+                radius: GlassTokens.Radius.pane))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// The backing's own rect less the chat pane's rounded rect, which starts
-/// `visibleWidth` in and has the pane radius.
-private struct UnderChatPaneMask: Shape {
-    let visibleWidth: CGFloat
+/// The backing's own rect less the chat pane's rounded rect, and less the
+/// room of a pane beside it.
+private struct AroundChatPaneMask: Shape {
+    var paneLeading: CGFloat
+    let inset: CGFloat
+    var besidePane: CGFloat
     let radius: CGFloat
 
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(paneLeading, besidePane) }
+        set {
+            paneLeading = newValue.first
+            besidePane = newValue.second
+        }
+    }
+
     func path(in rect: CGRect) -> Path {
-        let pane = Path(
-            roundedRect: CGRect(
-                x: rect.minX + visibleWidth, y: rect.minY,
-                width: rect.width, height: rect.height),
-            cornerRadius: radius, style: .continuous)
-        return Path(rect).subtracting(pane)
+        let trailing = besidePane > 0 ? besidePane : inset
+        let paneRect = CGRect(
+            x: rect.minX + paneLeading, y: rect.minY + inset,
+            width: max(0, rect.width - paneLeading - trailing),
+            height: max(0, rect.height - inset * 2))
+        var cut = Path(roundedRect: paneRect, cornerRadius: radius, style: .continuous)
+        if besidePane > 0 {
+            // From the middle of the chat pane's trailing corners on.
+            cut.addRect(CGRect(
+                x: paneRect.maxX - radius, y: rect.minY,
+                width: rect.maxX - paneRect.maxX + radius, height: rect.height))
+        }
+        return Path(rect).subtracting(cut)
     }
 }

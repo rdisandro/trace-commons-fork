@@ -20,7 +20,7 @@ struct ChatComposerView: View {
     @State private var settingsOpen = false
 
     /// The Chat app's composer is compact (Ron, 2026-12-09): 6 round its
-    /// content, small controls, and its settings beside Send.
+    /// content and small controls.
     private let compact = AppRole.current == .chat
 
     private static let toolSlugs = ["claude", "codex", "opencode"]
@@ -220,9 +220,10 @@ struct ChatComposerView: View {
                 .accessibilityLabel(ChatWords.attachAccessibility)
             }
 
-            // The Chat app picks its model here, beside Attach (Private
-            // Chat reference).
+            // The Chat app picks its model here (Private Chat reference),
+            // after its settings (Ron, 2026-12-09).
             if AppRole.current == .chat {
+                composerSettingsButton
                 ChatModelPickerView(
                     catalog: store.catalog,
                     selectedModelId: store.activeModelId,
@@ -271,8 +272,6 @@ struct ChatComposerView: View {
             }
 
             Spacer(minLength: GlassTokens.Space.s3)
-
-            if AppRole.current == .chat { composerSettingsButton }
 
             // The model's tier dot. Not in the Chat app (Ron, 2026-12-08):
             // its model picker, beside Attach, already leads with it.

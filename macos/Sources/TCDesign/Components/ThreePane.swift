@@ -672,16 +672,20 @@ final class GlassDividerHandleView: NSView {
 }
 
 /// Reports the window the view lands in.
-private struct GlassWindowProbe: NSViewRepresentable {
-    let onWindow: @MainActor (NSWindow) -> Void
+public struct GlassWindowProbe: NSViewRepresentable {
+    private let onWindow: @MainActor (NSWindow) -> Void
 
-    func makeNSView(context: Context) -> NSView {
+    public init(onWindow: @escaping @MainActor (NSWindow) -> Void) {
+        self.onWindow = onWindow
+    }
+
+    public func makeNSView(context: Context) -> NSView {
         let view = Probe()
         view.onWindow = onWindow
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    public func updateNSView(_ view: NSView, context: Context) {}
 
     private final class Probe: NSView {
         var onWindow: (@MainActor (NSWindow) -> Void)?

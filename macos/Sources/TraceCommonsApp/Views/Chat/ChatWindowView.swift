@@ -6,7 +6,8 @@ import TCShellCore
 /// Primary Near AI Gateway Chat window (Phase 1 of chat-main-experience).
 ///
 /// Floating `.glassWindow()` layout: collapsible 256pt sidebar + `paneGap` +
-/// main Chat `GlassPane` + 340pt trailing `AttestationReceiptDrawer`, with
+/// main Chat `GlassPane` + 340pt trailing `AttestationReceiptDrawer` (inside
+/// the window's frame in the Chat app, `ChatReceiptRoom`), with
 /// `.glassModalHost()` and `.modifier(TermsHoldPresenter())`. In the Chat
 /// app the sidebar has no gap and no pane of its own: it comes out from
 /// under the chat pane (`ChatSidebarBacking`).
@@ -22,6 +23,8 @@ struct ChatWindowView: View {
     @State private var threadPendingDelete: DaemonData.ChatThreadSummary?
     @State private var threadPendingRename: DaemonData.ChatThreadSummary?
     @State private var renameDraft = ""
+    @State private var receiptRoom = ChatReceiptRoom()
+    @State private var closingReceipt: DaemonData.ChatReceipt?
 
     #if DEBUG
     /// Snapshot hook for deterministic capture renders (`DebugScreenshot`).
@@ -81,81 +84,46 @@ struct ChatWindowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if showsSidebar {
-                ChatSidebarView(
-                    store: store,
-                    isCoreLoading: isCoreLoading,
-                    onCollapse: { toggleSidebar(false) },
-                    onSelectThread: { threadId in
-                        Task { await store.openThread(threadId) }
-                    },
-                    onNewChat: { store.startNewChat() },
-                    onRequestRename: { thread in
-                        renameDraft = thread.title
-                        threadPendingRename = thread
-                    },
-                    onRequestDelete: { thread in
-                        threadPendingDelete = thread
-                    },
-                    onOpenMonitor: { destination in
-                        OpenMonitor.request(destination)
-                    },
-                    onOpenSettings: openSettingsWindow)
-                    // The Chat app's sidebar meets the chat pane and runs
-                    // under it (Ron, 2026-12-08); the Gateway's floats
-                    // beside it with the pane gap.
-                    .padding(.trailing, AppRole.current == .chat ? 0 : GlassTokens.Space.paneGap)
-                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
-            }
-
-            // Drawn after the sidebar, so it lies over the sidebar's backing.
-            // In the Chat app the pane stands in from the window's edge
-            // (Ron, 2026-12-08), and from its leading edge too when no
-            // sidebar is beside it.
-            mainChatPane
-                .padding([.trailing, .bottom], chatPaneInset)
-                .padding(.top, chatPaneTop)
-                .padding(.leading, showsSidebar ? 0 : chatPaneInset)
-
-            if store.inspectedReceiptMessageId != nil {
-                AttestationReceiptDrawer(
-                    receipt: store.inspectedReceipt,
-                    fallbackSummary: inspectedFallbackSummary,
-                    isLoading: store.receiptLoading,
-                    onClose: { closeReceiptDrawer() },
-                    onOpenLedger: { OpenMonitor.request(.inference) })
-                    .padding(.leading, GlassTokens.Space.paneGap)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
-            }
-        }
-        .background {
+        Group {
             if AppRole.current == .chat {
-                ChatWindowBacking(
-                    paneLeading: showsSidebar ? GlassTokens.Size.chatSidebarWidth : chatPaneInset,
-                    paneTop: chatPaneTop,
-                    inset: chatPaneInset,
-                    besidePane: store.inspectedReceiptMessageId != nil
-                        ? chatPaneInset + GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : nil)
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            if AppRole.current == .chat {
-                ChatWindowBar(
-                    title: store.activeThread?.title ?? ChatWords.newChat,
-                    showsSidebar: showsSidebar,
-                    onToggleSidebar: { toggleSidebar(!showsSidebar) })
-                    // Clear of a receipt drawer beside the chat pane.
-                    .padding(.trailing, store.inspectedReceiptMessageId != nil
-                        ? GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : 0)
+                GeometryReader { proxy in
+                    let room = receiptRoom.room(at: proxy.size.width)
+                    panes(receiptRoom: room)
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                        .background {
+                            ChatWindowBacking(
+                                paneLeading: showsSidebar ? GlassTokens.Size.chatSidebarWidth : chatPaneInset,
+                                paneTop: chatPaneTop, inset: chatPaneInset, receiptRoom: room)
+                        }
+                        .overlay(alignment: .topLeading) {
+                            ChatWindowBar(
+                                title: store.activeThread?.title ?? ChatWords.newChat,
+                                showsSidebar: showsSidebar,
+                                onToggleSidebar: { toggleSidebar(!showsSidebar) })
+                                // Clear of the receipt's own title.
+                                .padding(.trailing, room)
+                        }
+                }
+                .background(GlassWindowProbe { receiptRoom.attach($0) }.frame(width: 0, height: 0))
+                .onChange(of: store.inspectedReceiptMessageId != nil) { _, open in
+                    if open { closingReceipt = nil }
+                    // A window's frame is never set inside SwiftUI's update.
+                    GlassWindowFrame.onNextTurn { receiptRoom.set(open: open, reduceMotion: reduceMotion) }
+                }
+                // What the receipt goes on showing while it closes.
+                .onChange(of: store.inspectedReceipt) { _, receipt in
+                    if let receipt { closingReceipt = receipt }
+                }
+            } else {
+                panes(receiptRoom: 0)
+                    .animation(GlassMotion.standard(reduceMotion), value: store.inspectedReceiptMessageId != nil)
             }
         }
         // The Chat app's standalone buttons have no containers (Ron,
         // 2026-12-09).
         .environment(\.glassBareControls, AppRole.current == .chat)
-        .animation(GlassMotion.standard(reduceMotion), value: store.inspectedReceiptMessageId != nil)
         .frame(
-            minWidth: GlassTokens.Size.chatWindowMinWidth,
+            minWidth: receiptRoom.minimumWindowWidth,
             minHeight: GlassTokens.Size.chatWindowMinHeight)
         .glassWindow()
         .modifier(TermsHoldPresenter())
@@ -232,6 +200,69 @@ struct ChatWindowView: View {
             store.attach(client, awaiting: attachment.awaiting)
             await store.run()
         }
+    }
+
+    /// The window's panes. `receiptRoom` is the Chat app's room for the
+    /// receipt inside the window's frame (`ChatReceiptRoom`).
+    private func panes(receiptRoom: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            if showsSidebar {
+                ChatSidebarView(
+                    store: store,
+                    isCoreLoading: isCoreLoading,
+                    onCollapse: { toggleSidebar(false) },
+                    onSelectThread: { threadId in
+                        Task { await store.openThread(threadId) }
+                    },
+                    onNewChat: { store.startNewChat() },
+                    onRequestRename: { thread in
+                        renameDraft = thread.title
+                        threadPendingRename = thread
+                    },
+                    onRequestDelete: { thread in
+                        threadPendingDelete = thread
+                    },
+                    onOpenMonitor: { destination in
+                        OpenMonitor.request(destination)
+                    },
+                    onOpenSettings: openSettingsWindow)
+                    // The Chat app's sidebar meets the chat pane and runs
+                    // under it (Ron, 2026-12-08); the Gateway's floats
+                    // beside it with the pane gap.
+                    .padding(.trailing, AppRole.current == .chat ? 0 : GlassTokens.Space.paneGap)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+            }
+
+            // Drawn after the sidebar, so it lies over the sidebar's backing.
+            // In the Chat app the pane stands in from the window's edge
+            // (Ron, 2026-12-08), and from its leading edge too when no
+            // sidebar is beside it.
+            mainChatPane
+                .padding([.trailing, .bottom], chatPaneInset)
+                .padding(.top, chatPaneTop)
+                .padding(.leading, showsSidebar ? 0 : chatPaneInset)
+
+            if AppRole.current == .chat {
+                Color.clear
+                    .frame(width: receiptRoom)
+                    .overlay(alignment: .topLeading) {
+                        if self.receiptRoom.isDrawn { receiptPanel }
+                    }
+            } else if store.inspectedReceiptMessageId != nil {
+                receiptPanel
+                    .padding(.leading, GlassTokens.Space.paneGap)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var receiptPanel: some View {
+        AttestationReceiptDrawer(
+            receipt: store.inspectedReceiptMessageId == nil ? closingReceipt : store.inspectedReceipt,
+            fallbackSummary: inspectedFallbackSummary,
+            isLoading: store.receiptLoading,
+            onClose: { closeReceiptDrawer() },
+            onOpenLedger: { OpenMonitor.request(.inference) })
     }
 
     // MARK: Main chat pane

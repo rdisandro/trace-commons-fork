@@ -69,8 +69,7 @@ struct ChatSidebarView: View {
     private var sidebarColumn: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
             if AppRole.current == .chat {
-                // The Chat app (fork; Ron, 2026-12-08): the sidebar button
-                // sits level with the window's buttons, search leads its
+                // The Chat app (fork; Ron, 2026-12-08): search leads its
                 // row with a round New chat button after it, and no rule
                 // stands over the footer.
                 chatHeader
@@ -78,7 +77,7 @@ struct ChatSidebarView: View {
                     searchField
                     GlassRoundButton(
                         ChatWords.newChatAccessibility,
-                        systemImage: "plus",
+                        icon: .newChat,
                         action: onNewChat)
                 }
                 threadList
@@ -98,25 +97,15 @@ struct ChatSidebarView: View {
             AppRole.current == .chat ? 0 : max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
     }
 
-    /// The Chat app's header: the sidebar button on the window buttons'
-    /// row, then the wordmark clear of them.
+    /// The Chat app's header: the wordmark, under the window's bar
+    /// (`ChatWindowBar`), which holds the sidebar button.
     private var chatHeader: some View {
-        VStack(alignment: .leading, spacing: GlassTokens.Space.s9) {
-            HStack {
-                Spacer(minLength: 0)
-                GlassRoundButton(
-                    ChatWords.collapseSidebarAccessibility,
-                    icon: .sidebar,
-                    small: true,
-                    action: onCollapse)
-            }
-            .padding(.top, GlassTokens.Space.s1)
+        GlassNearWordmark()
+            .frame(height: Self.wordmarkHeight)
             // On the same edge as the section headings and chat titles
             // below it (Ron, 2026-12-08).
-            GlassNearWordmark()
-                .frame(height: Self.wordmarkHeight)
-                .padding(.leading, GlassTokens.Space.s3)
-        }
+            .padding(.leading, GlassTokens.Space.s3)
+            .padding(.top, ChatWindowBar.height + GlassTokens.Space.s4 - GlassTokens.Space.s5)
     }
 
     // MARK: Header & search

@@ -49,8 +49,8 @@ struct ChatModelPickerView: View {
             HStack(spacing: GlassTokens.Space.s3) {
                 GlassStatusDot(ChatTierTone.dotStatus(tier: activeTier), size: GlassTokens.Size.dot)
                 Text(activeDisplayName)
-                    .glassType(GlassTokens.TypeScale.label.weight(.semibold))
-                    .foregroundStyle(GlassColor.textPrimary)
+                    .glassType(GlassTokens.TypeScale.label.weight(bare ? .regular : .semibold))
+                    .foregroundStyle(bare ? GlassColor.textSecondary : GlassColor.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
@@ -58,8 +58,8 @@ struct ChatModelPickerView: View {
                     .foregroundStyle(GlassColor.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, bare ? GlassTokens.Space.s4 : GlassTokens.Space.s5)
-            .frame(minHeight: GlassTokens.Size.controlLarge)
+            .padding(.horizontal, bare ? GlassTokens.Space.s3 : GlassTokens.Space.s5)
+            .frame(minHeight: bare ? GlassTokens.Size.control : GlassTokens.Size.controlLarge)
             .modifier(PickerSurface(bare: bare))
         }
         .buttonStyle(GlassPressStyle())

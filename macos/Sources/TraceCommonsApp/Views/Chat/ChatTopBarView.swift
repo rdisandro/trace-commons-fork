@@ -141,35 +141,46 @@ struct ChatTopBarView: View {
     }
 }
 
-/// The Chat app's bar above the chat pane while the sidebar is hidden (Ron,
-/// 2026-12-09): the sidebar button and the chat's title after the window's
-/// own buttons, on the window's backing, neither in a container. With the
-/// sidebar open its header carries the button, and its selected row names
-/// the chat.
+/// The Chat app's bar across the window's top, the same in both views (Ron,
+/// 2026-12-09): the sidebar button after the window's own buttons, and the
+/// chat's title, on the window's backing with no containers. The button and
+/// the bar's height never move; the title starts over the chat pane while
+/// the sidebar is open, and after the button while it is hidden.
 struct ChatWindowBar: View {
     let title: String
-    let onExpandSidebar: () -> Void
+    let showsSidebar: Bool
+    let onToggleSidebar: () -> Void
 
-    /// From the window's top to the bar's controls, as in the sidebar's
-    /// header, so the button stays level with the window's buttons.
+    /// From the window's top to the bar's controls, level with the window's
+    /// buttons.
     static let top = GlassTokens.Space.s5 + GlassTokens.Space.s1
     /// From the window's top to the chat pane.
     static let height = top + GlassTokens.Size.control + GlassTokens.Space.s4
 
+    private static let buttonLeading = GlassTokens.Space.windowControlsWidth + GlassTokens.Space.s4
+
+    private var titleLeading: CGFloat {
+        showsSidebar
+            ? GlassTokens.Size.chatSidebarWidth + GlassTokens.Space.s6
+            : Self.buttonLeading + GlassTokens.Size.control + GlassTokens.Space.s4
+    }
+
     var body: some View {
-        HStack(spacing: GlassTokens.Space.s4) {
+        ZStack(alignment: .leading) {
             GlassRoundButton(
-                ChatWords.expandSidebarAccessibility, icon: .sidebar, small: true, action: onExpandSidebar)
+                showsSidebar ? ChatWords.collapseSidebarAccessibility : ChatWords.expandSidebarAccessibility,
+                icon: .sidebar, small: true, action: onToggleSidebar)
+                .padding(.leading, Self.buttonLeading)
             Text(verbatim: title)
                 .glassType(GlassTokens.TypeScale.title.weight(.regular))
                 .foregroundStyle(GlassColor.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityAddTraits(.isHeader)
+                .padding(.leading, titleLeading)
         }
         .frame(height: GlassTokens.Size.control)
         .padding(.top, Self.top)
-        .padding(.leading, GlassTokens.Space.windowControlsWidth + GlassTokens.Space.s4)
         .padding(.trailing, GlassTokens.Space.s8)
     }
 }

@@ -19,6 +19,10 @@ struct ChatComposerView: View {
 
     @State private var settingsOpen = false
 
+    /// The Chat app's composer is compact (Ron, 2026-12-09): 6 round its
+    /// content, small controls, and its settings beside Send.
+    private let compact = AppRole.current == .chat
+
     private static let toolSlugs = ["claude", "codex", "opencode"]
 
     private var balanceOffersSignIn: Bool {
@@ -60,10 +64,11 @@ struct ChatComposerView: View {
         VStack(alignment: .center, spacing: GlassTokens.Space.s3) {
             inlineRecoveryBar
 
-            GlassCard {
-                VStack(alignment: .leading, spacing: GlassTokens.Space.s3) {
+            GlassCard(flush: compact) {
+                VStack(alignment: .leading, spacing: compact ? GlassTokens.Space.s2 : GlassTokens.Space.s3) {
                     if !store.pendingAttachments.isEmpty {
                         attachmentRow
+                            .padding([.horizontal, .top], compact ? GlassTokens.Space.s3 : 0)
                     }
 
                     ChatGrowingTextView(
@@ -80,6 +85,8 @@ struct ChatComposerView: View {
                         .id(store.composerID)
 
                     toolbarRow
+                        // One height while Send and Stop change places.
+                        .frame(height: compact ? GlassTokens.Size.control : nil)
 
                     // The Chat app draws neither line (Ron, 2026-12-08 and
                     // 2026-12-09); the switch's tooltip says the same.
@@ -95,6 +102,7 @@ struct ChatComposerView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .padding(compact ? GlassTokens.Space.s3 : 0)
             }
             .frame(maxWidth: GlassTokens.Size.chatColumnMaxWidth)
 
@@ -191,11 +199,11 @@ struct ChatComposerView: View {
     }
 
     private var toolbarRow: some View {
-        HStack(spacing: GlassTokens.Space.s3) {
+        HStack(spacing: compact ? GlassTokens.Space.s1 : GlassTokens.Space.s3) {
             if AppRole.current == .chat {
                 // Icon only in the Chat app (Ron, 2026-12-08): a round "+",
                 // like the round button beside it; the words are its name.
-                GlassRoundButton(ChatWords.attachAccessibility, systemImage: "plus", action: pickAttachment)
+                GlassRoundButton(ChatWords.attachAccessibility, systemImage: "plus", small: true, action: pickAttachment)
                     .disabled(isInputDisabled || store.isStreaming)
             } else {
                 Button(action: pickAttachment) {
@@ -256,15 +264,15 @@ struct ChatComposerView: View {
             .accessibilityLabel(ChatWords.toolsAccessibility)
             }
 
-            if AppRole.current == .chat {
-                composerSettingsButton
-            } else {
+            if AppRole.current != .chat {
                 collectTraceToggle
                     .glassType(GlassTokens.TypeScale.caption)
                     .foregroundStyle(GlassColor.textSecondary)
             }
 
             Spacer(minLength: GlassTokens.Space.s3)
+
+            if AppRole.current == .chat { composerSettingsButton }
 
             // The model's tier dot. Not in the Chat app (Ron, 2026-12-08):
             // its model picker, beside Attach, already leads with it.
@@ -292,9 +300,9 @@ struct ChatComposerView: View {
                     Task { await store.send() }
                 } label: {
                     Image(systemName: "arrow.up")
-                        .glassGlyph(13, weight: .semibold)
+                        .glassGlyph(13, weight: .medium)
                         .foregroundStyle(canSend ? GlassTokens.Color.controlSelected.color : GlassColor.textPrimary)
-                        .frame(width: GlassTokens.Size.controlLarge, height: GlassTokens.Size.controlLarge)
+                        .frame(width: GlassTokens.Size.control, height: GlassTokens.Size.control)
                         .glassBareControl(in: Circle())
                         .opacity(canSend ? 1 : GlassTokens.Opacity.disabled)
                 }
@@ -343,6 +351,7 @@ struct ChatComposerView: View {
         GlassRoundButton(
             MonitorWords.table?.settingsTitle ?? "",
             systemImage: "slider.horizontal.3",
+            small: true,
             action: { settingsOpen.toggle() })
             // Above the button: the composer is at the window's foot. The
             // system's own popover, with no glass card inside it (Ron,

@@ -264,6 +264,9 @@ public enum GlassIcon: Sendable, Equatable {
     /// A window with a sidebar, in outline: a rounded frame and its divider,
     /// without the SF Symbol's rows of detail (fork; Ron, 2026-12-09).
     case sidebar
+    /// The temporary chat's bubble with a whole outline and a plus in it: a
+    /// new chat (fork; Ron, 2026-12-09).
+    case newChat
 }
 
 /// The icon inside an icon-only control: an SF Symbol at `symbolSize`, or a
@@ -281,6 +284,7 @@ private struct GlassIconView: View {
         // Drawn on 16 units, wider than tall; at +4 it stands as tall as
         // the symbols beside it.
         case .sidebar: GlassSidebarGlyph(side: symbolSize + 4)
+        case .newChat: GlassNewChatGlyph(side: symbolSize + 4)
         }
     }
 }
@@ -1404,33 +1408,55 @@ struct GlassTemporaryChatGlyph: View {
 
     var body: some View {
         let unit = side / 16
-        Bubble()
+        GlassChatBubble()
             .stroke(style: StrokeStyle(
                 lineWidth: 1.4 * unit, lineCap: .round, lineJoin: .round,
                 dash: [1.9 * unit, 1.7 * unit]))
             .frame(width: side, height: side)
             .accessibilityHidden(true)
     }
+}
 
-    /// A rounded body with a tail at its lower left.
-    private struct Bubble: Shape {
-        func path(in rect: CGRect) -> Path {
-            let unit = rect.width / 16
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: rect.minX + x * unit, y: rect.minY + y * unit)
-            }
-            let (left, right, top, bottom, radius): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (1.5, 14.5, 2, 12, 4.5)
-            var path = Path()
-            path.move(to: p(left + radius, top))
-            path.addArc(tangent1End: p(right, top), tangent2End: p(right, bottom), radius: radius * unit)
-            path.addArc(tangent1End: p(right, bottom), tangent2End: p(left, bottom), radius: radius * unit)
-            path.addLine(to: p(7, bottom))
-            path.addLine(to: p(3, 14.8))
-            path.addQuadCurve(to: p(left, bottom - radius + 1), control: p(left + 0.4, bottom))
-            path.addArc(tangent1End: p(left, top), tangent2End: p(right, top), radius: radius * unit)
-            path.closeSubpath()
-            return path
+/// The new chat button's icon (`GlassIcon.newChat`).
+struct GlassNewChatGlyph: View {
+    let side: CGFloat
+
+    var body: some View {
+        GlassChatBubble(plus: true)
+            .stroke(style: StrokeStyle(lineWidth: 1.3 * side / 16, lineCap: .round, lineJoin: .round))
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A chat bubble on a 16 grid: a rounded body with a tail at its lower
+/// left, and a plus in the body when asked.
+private struct GlassChatBubble: Shape {
+    var plus = false
+
+    func path(in rect: CGRect) -> Path {
+        let unit = rect.width / 16
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * unit, y: rect.minY + y * unit)
         }
+        let (left, right, top, bottom, radius): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (1.5, 14.5, 2, 12, 4.5)
+        var path = Path()
+        path.move(to: p(left + radius, top))
+        path.addArc(tangent1End: p(right, top), tangent2End: p(right, bottom), radius: radius * unit)
+        path.addArc(tangent1End: p(right, bottom), tangent2End: p(left, bottom), radius: radius * unit)
+        path.addLine(to: p(7, bottom))
+        path.addLine(to: p(3, 14.8))
+        path.addQuadCurve(to: p(left, bottom - radius + 1), control: p(left + 0.4, bottom))
+        path.addArc(tangent1End: p(left, top), tangent2End: p(right, top), radius: radius * unit)
+        path.closeSubpath()
+        if plus {
+            let (x, y, arm): (CGFloat, CGFloat, CGFloat) = ((left + right) / 2, (top + bottom) / 2, 2.4)
+            path.move(to: p(x - arm, y))
+            path.addLine(to: p(x + arm, y))
+            path.move(to: p(x, y - arm))
+            path.addLine(to: p(x, y + arm))
+        }
+        return path
     }
 }
 

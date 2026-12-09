@@ -140,14 +140,14 @@ struct ChatWindowView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if AppRole.current == .chat, !showsSidebar {
+            if AppRole.current == .chat {
                 ChatWindowBar(
                     title: store.activeThread?.title ?? ChatWords.newChat,
-                    onExpandSidebar: { toggleSidebar(true) })
+                    showsSidebar: showsSidebar,
+                    onToggleSidebar: { toggleSidebar(!showsSidebar) })
                     // Clear of a receipt drawer beside the chat pane.
                     .padding(.trailing, store.inspectedReceiptMessageId != nil
                         ? GlassTokens.Space.paneGap + GlassTokens.Size.chatReceiptDrawerWidth : 0)
-                    .transition(.opacity)
             }
         }
         // The Chat app's standalone buttons have no containers (Ron,
@@ -250,11 +250,11 @@ struct ChatWindowView: View {
         AppRole.current == .chat ? GlassTokens.Space.s4 : 0
     }
 
-    /// From the window's top to the chat pane. In the Chat app with its
-    /// sidebar hidden, the window's buttons, the sidebar button and the
-    /// title sit above the pane (Ron, 2026-12-09).
+    /// From the window's top to the chat pane. In the Chat app the window's
+    /// buttons, the sidebar button and the title sit above the pane, with
+    /// the sidebar open or hidden (Ron, 2026-12-09).
     private var chatPaneTop: CGFloat {
-        AppRole.current == .chat && !showsSidebar ? ChatWindowBar.height : chatPaneInset
+        AppRole.current == .chat ? ChatWindowBar.height : 0
     }
 
     private var mainChatPane: some View {

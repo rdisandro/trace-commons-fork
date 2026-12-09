@@ -19,7 +19,7 @@ struct ChatSidebarView: View {
     let onOpenMonitor: (MonitorDestination) -> Void
     let onOpenSettings: () -> Void
 
-    static let wordmarkHeight: CGFloat = 16
+    private static let wordmarkHeight: CGFloat = 16
 
     private static let monitorTabColumns = [
         GridItem(.flexible(), spacing: GlassTokens.Space.s2),
@@ -99,11 +99,10 @@ struct ChatSidebarView: View {
             AppRole.current == .chat ? 0 : max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
     }
 
-    /// The Chat app's header: the wordmark, under the window's bar
-    /// (`ChatWindowBar`), which holds the sidebar button.
+    /// The Chat app's header: the wordmark and the app's name, under the
+    /// window's bar (`ChatWindowBar`), which holds the sidebar button.
     private var chatHeader: some View {
-        GlassNearWordmark()
-            .frame(height: Self.wordmarkHeight)
+        SuiteAppTitle(name: AppsManagerWords.chatName)
             // On the same edge as the section headings and chat titles
             // below it (Ron, 2026-12-08).
             .padding(.leading, GlassTokens.Space.s3)

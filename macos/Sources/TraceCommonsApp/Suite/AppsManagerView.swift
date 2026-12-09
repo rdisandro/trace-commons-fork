@@ -20,7 +20,7 @@ struct AppsManagerView: View {
     private static let frameInset = GlassTokens.Space.s4
     /// From the window's top to the list's pane: the Chat app's bar, then
     /// the wordmark's row.
-    private static let headerHeight = ChatWindowBar.height + ChatSidebarView.wordmarkHeight + GlassTokens.Space.s5
+    private static let headerHeight = ChatWindowBar.height + SuiteAppTitle.height + GlassTokens.Space.s5
 
     @MainActor
     static func readInstalled() -> [AppRole: Bool] {
@@ -52,27 +52,11 @@ struct AppsManagerView: View {
     }
 
     private var header: some View {
-        // The name after the wordmark, with a rule between them (Ron,
-        // 2026-12-09).
-        HStack(spacing: GlassTokens.Space.s4) {
-            GlassNearWordmark()
-                .frame(height: ChatSidebarView.wordmarkHeight)
-            Rectangle()
-                // `rule` all but vanishes at this length on the backing.
-                .fill(GlassTokens.Color.hairlineHighContrast.color)
-                .frame(width: 1)
-                .accessibilityHidden(true)
-            Text(AppsManagerWords.shortName)
-                .glassType(GlassTokens.TypeScale.label)
-                .foregroundStyle(GlassColor.textSecondary)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-        }
-        .frame(height: ChatSidebarView.wordmarkHeight)
-        .padding(.top, ChatWindowBar.height)
-        // On the same edge as the list's headings and cards.
-        .padding(.leading, Self.frameInset + GlassTokens.Space.panePadding)
-        .frame(height: Self.headerHeight, alignment: .top)
+        SuiteAppTitle(name: AppsManagerWords.shortName)
+            .padding(.top, ChatWindowBar.height)
+            // On the same edge as the list's headings and cards.
+            .padding(.leading, Self.frameInset + GlassTokens.Space.panePadding)
+            .frame(height: Self.headerHeight, alignment: .top)
     }
 
     // MARK: App list

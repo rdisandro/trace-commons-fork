@@ -68,16 +68,52 @@ struct ChatSidebarView: View {
 
     private var sidebarColumn: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
-            headerRow
-            newChatButton
-            searchField
-            threadList
-            // The standalone Chat app has no Monitor to launch (fork).
-            if AppRole.current != .chat { monitorLauncherCard }
-            GlassHairline(GlassTokens.Color.rule.color)
-            accountFooter
+            if AppRole.current == .chat {
+                // The Chat app (fork; Ron, 2026-12-08): the sidebar button
+                // sits level with the window's buttons, search leads its
+                // row with a round New chat button after it, and no rule
+                // stands over the footer.
+                chatHeader
+                HStack(spacing: GlassTokens.Space.s3) {
+                    searchField
+                    GlassRoundButton(
+                        ChatWords.newChatAccessibility,
+                        systemImage: "plus",
+                        action: onNewChat)
+                }
+                threadList
+                accountFooter
+            } else {
+                headerRow
+                newChatButton
+                searchField
+                threadList
+                monitorLauncherCard
+                GlassHairline(GlassTokens.Color.rule.color)
+                accountFooter
+            }
         }
-        .padding(.top, max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
+        .padding(
+            .top,
+            AppRole.current == .chat ? 0 : max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
+    }
+
+    /// The Chat app's header: the sidebar button on the window buttons'
+    /// row, then the wordmark clear of them.
+    private var chatHeader: some View {
+        VStack(alignment: .leading, spacing: GlassTokens.Space.s9) {
+            HStack {
+                Spacer(minLength: 0)
+                GlassRoundButton(
+                    ChatWords.collapseSidebarAccessibility,
+                    systemImage: "sidebar.left",
+                    small: true,
+                    action: onCollapse)
+            }
+            .padding(.top, GlassTokens.Space.s1)
+            GlassNearWordmark()
+                .frame(height: Self.wordmarkHeight)
+        }
     }
 
     // MARK: Header & search
@@ -93,9 +129,6 @@ struct ChatSidebarView: View {
                 small: true,
                 action: onCollapse)
         }
-        // The Chat app's window draws under its title bar: clear of the
-        // close, minimise and zoom buttons, as the Apps Manager's panel is.
-        .padding(.top, AppRole.current == .chat ? GlassTokens.Space.windowControlsInset : 0)
     }
 
     private var newChatButton: some View {

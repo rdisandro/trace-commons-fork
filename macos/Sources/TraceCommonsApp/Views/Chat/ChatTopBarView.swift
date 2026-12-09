@@ -128,7 +128,9 @@ struct ChatTopBarView: View {
                     .padding(.bottom, GlassTokens.Space.s3)
             }
 
-            GlassHairline(GlassTokens.Color.rule.color)
+            // The Chat app's top bar has no rule under it (fork; Ron,
+            // 2026-12-08).
+            if AppRole.current != .chat { GlassHairline(GlassTokens.Color.rule.color) }
         }
     }
 }

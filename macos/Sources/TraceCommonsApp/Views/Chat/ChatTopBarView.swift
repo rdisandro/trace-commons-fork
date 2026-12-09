@@ -49,6 +49,10 @@ struct ChatTopBarView: View {
                 }
 
                 if AppRole.current == .chat {
+                    // The title shows only while the sidebar is hidden: the
+                    // sidebar's selected row names the chat otherwise (Ron,
+                    // 2026-12-08).
+                    if !showsSidebar {
                     // The Chat app's header names the conversation; its
                     // model picker is in the composer (Private Chat
                     // reference).
@@ -64,6 +68,7 @@ struct ChatTopBarView: View {
                         .frame(minHeight: GlassTokens.Size.controlLarge)
                         .glassSurface(.control, radius: GlassTokens.Size.controlLarge / 2)
                         .accessibilityAddTraits(.isHeader)
+                    }
                 } else {
                     ChatModelPickerView(
                         catalog: catalog,

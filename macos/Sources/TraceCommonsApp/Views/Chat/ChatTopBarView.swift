@@ -48,8 +48,9 @@ struct ChatTopBarView: View {
                     // The Chat app's header names the conversation; its
                     // model picker is in the composer (Private Chat
                     // reference).
+                    // Smaller and not bold (Ron, 2026-12-08).
                     Text(verbatim: threadTitle ?? ChatWords.newChat)
-                        .glassType(GlassTokens.TypeScale.heading)
+                        .glassType(GlassTokens.TypeScale.title.weight(.regular))
                         .foregroundStyle(GlassColor.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -77,6 +78,17 @@ struct ChatTopBarView: View {
                         onInspectReceipt: onInspectReceipt)
                 }
 
+                if AppRole.current == .chat {
+                    // The Chat app's toggle is a dashed chat bubble (Ron,
+                    // 2026-12-08); the words are its name and tooltip.
+                    GlassRoundButton(
+                        ChatWords.temporaryToggleAccessibility,
+                        icon: .temporaryChat,
+                        isOn: isTemporary,
+                        help: ChatWords.temporaryHint,
+                        action: onToggleTemporary)
+                        .disabled(!canToggleTemporary)
+                } else {
                 Button(action: onToggleTemporary) {
                     HStack(spacing: GlassTokens.Space.s2) {
                         Image(systemName: isTemporary ? "eye.slash.fill" : "eye.slash")
@@ -90,6 +102,7 @@ struct ChatTopBarView: View {
                 .disabled(!canToggleTemporary)
                 .accessibilityLabel(ChatWords.temporaryToggleAccessibility)
                 .helpIfAny(ChatWords.temporaryHint)
+                }
 
                 // The Monitor pill and split view are the Gateway's (fork).
                 if AppRole.current != .chat {

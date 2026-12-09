@@ -111,8 +111,11 @@ struct ChatSidebarView: View {
                     action: onCollapse)
             }
             .padding(.top, GlassTokens.Space.s1)
+            // On the same edge as the section headings and chat titles
+            // below it (Ron, 2026-12-08).
             GlassNearWordmark()
                 .frame(height: Self.wordmarkHeight)
+                .padding(.leading, GlassTokens.Space.s3)
         }
     }
 
@@ -304,12 +307,6 @@ struct ChatSidebarView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: GlassTokens.Space.s2)
-            }
-
-            if AppRole.current == .chat, OpenAppsManagerMenuItem.available {
-                Button(AppsManagerWords.shortName) { NearAISuite.open(.appsManager) }
-                    .buttonStyle(GlassButtonStyle(.link))
-                    .accessibilityLabel(AppsManagerWords.open)
             }
 
             GlassRoundButton(

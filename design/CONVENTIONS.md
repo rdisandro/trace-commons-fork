@@ -21,9 +21,11 @@ wording. Do not add one from memory.
 - A NEAR AI suite app titles its window with the NEAR AI logo, a thin
   vertical divider and the app's name, on one row in that order. The logo is
   16pt high, the divider is as tall as the logo with 8pt on each side, and
-  the row starts on the same left edge as the headings below it. (Ron,
-  2026-12-09, for the Apps Manager and Chat. Code: `SuiteAppTitle`; tokens:
-  `space.s8`, `space.s4`, `hairlineHighContrast`.)
+  the row starts on the same left edge as the headings below it. This is a
+  default, not a hard rule, and it does not affect the Gateway, whose UI has
+  no NEAR AI logo. (Ron, 2026-12-09, for the Apps Manager and Chat; wording
+  confirmed the same day. Code: `SuiteAppTitle`; tokens: `space.s8`,
+  `space.s4`, `hairlineHighContrast`.)
 
 ## Where things live
 

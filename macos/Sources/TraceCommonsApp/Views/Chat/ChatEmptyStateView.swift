@@ -31,6 +31,8 @@ struct ChatEmptyStateView: View {
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
 
+                // The Chat app shows no tier line here (Ron, 2026-12-08).
+                if AppRole.current != .chat {
                 HStack(spacing: GlassTokens.Space.s3) {
                     GlassTag(
                         ChatWords.tierBadge(for: activeTier),
@@ -43,6 +45,7 @@ struct ChatEmptyStateView: View {
                         .foregroundStyle(GlassColor.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                }
                 }
             }
 

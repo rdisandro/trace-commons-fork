@@ -293,6 +293,12 @@ struct ChatSidebarView: View {
                 }
                 .disabled(model.credentialBusy || (model.nearAiSigningIn && !model.canRestartNearAiBrowserSignIn))
                 Spacer(minLength: GlassTokens.Space.s2)
+            } else if AppRole.current == .chat {
+                // The Chat app shows the account as a round avatar: its
+                // initials, or a placeholder without a name (Ron,
+                // 2026-12-08).
+                ChatAccountAvatar(name: model.status.accountLogin)
+                Spacer(minLength: GlassTokens.Space.s2)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: accountTitleText)
@@ -455,5 +461,45 @@ private struct AroundChatPaneMask: Shape {
                 width: rect.maxX - paneRect.maxX + radius, height: rect.height))
         }
         return Path(rect).subtracting(cut)
+    }
+}
+
+/// The account as a round avatar (Ron, 2026-12-08): up to two initials
+/// taken from the account name, or a person placeholder when there is no
+/// name. Its name is the account name; with none it says nothing.
+struct ChatAccountAvatar: View {
+    let name: String?
+
+    var body: some View {
+        let initials = Self.initials(of: name)
+        ZStack {
+            Circle().fill(GlassTokens.Color.tintNeutral.color)
+            if let initials {
+                Text(verbatim: initials)
+                    .glassType(GlassTokens.TypeScale.label)
+                    .foregroundStyle(GlassColor.textSecondary)
+            } else {
+                Image(systemName: "person.fill")
+                    .glassGlyph(12, weight: .regular)
+                    .foregroundStyle(GlassColor.textSecondary)
+            }
+        }
+        .frame(width: GlassTokens.Size.controlLarge, height: GlassTokens.Size.controlLarge)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: name ?? ""))
+        .accessibilityHidden(initials == nil)
+    }
+
+    /// The first letters of the name's first two words. An email keeps
+    /// only what comes before its @, and a NEAR account drops its `.near`.
+    static func initials(of name: String?) -> String? {
+        guard var base = name?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty else {
+            return nil
+        }
+        if let at = base.firstIndex(of: "@") { base = String(base[..<at]) }
+        if base.lowercased().hasSuffix(".near") { base = String(base.dropLast(5)) }
+        let words = base.split(whereSeparator: { " ._-".contains($0) })
+        let letters = words.prefix(2).compactMap { $0.first(where: \.isLetter) }
+        return letters.isEmpty ? nil : String(letters).uppercased()
     }
 }

@@ -29,6 +29,10 @@ struct ChatTopBarView: View {
     /// The open conversation's title, drawn in the Chat app's header.
     var threadTitle: String? = nil
 
+    /// The Chat app says nothing under its top bar when Temporary is on:
+    /// the toggle's own state and tooltip carry it (Ron, 2026-12-08).
+    private var showsTemporaryHint: Bool { isTemporary && AppRole.current != .chat }
+
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
             HStack(spacing: GlassTokens.Space.s3) {
@@ -54,6 +58,11 @@ struct ChatTopBarView: View {
                         .foregroundStyle(GlassColor.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        // In a pill, on the control fill of the round
+                        // buttons around it (Ron, 2026-12-08).
+                        .padding(.horizontal, GlassTokens.Space.s6)
+                        .frame(minHeight: GlassTokens.Size.controlLarge)
+                        .glassSurface(.control, radius: GlassTokens.Size.controlLarge / 2)
                         .accessibilityAddTraits(.isHeader)
                 } else {
                     ChatModelPickerView(
@@ -131,9 +140,9 @@ struct ChatTopBarView: View {
             }
             .padding(.horizontal, GlassTokens.Space.s6)
             .padding(.top, GlassTokens.Space.s4)
-            .padding(.bottom, isTemporary ? GlassTokens.Space.s1 : GlassTokens.Space.s4)
+            .padding(.bottom, showsTemporaryHint ? GlassTokens.Space.s1 : GlassTokens.Space.s4)
 
-            if isTemporary {
+            if showsTemporaryHint {
                 Text(ChatWords.temporaryHint)
                     .glassType(GlassTokens.TypeScale.caption)
                     .foregroundStyle(GlassColor.textTertiary)

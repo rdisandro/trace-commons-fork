@@ -86,7 +86,7 @@ struct ChatComposerView: View {
                             .glassType(GlassTokens.TypeScale.caption)
                             .foregroundStyle(GlassColor.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if store.isTemporaryActive {
+                    } else if store.isTemporaryActive, AppRole.current != .chat {
                         Text(ChatWords.collectTraceDisabledTemporaryHint)
                             .glassType(GlassTokens.TypeScale.caption)
                             .foregroundStyle(GlassColor.textTertiary)
@@ -96,12 +96,16 @@ struct ChatComposerView: View {
             }
             .frame(maxWidth: GlassTokens.Size.chatColumnMaxWidth)
 
-            Text(composerTierDisclosure)
-                .glassType(GlassTokens.TypeScale.caption)
-                .foregroundStyle(GlassColor.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: GlassTokens.Size.chatColumnMaxWidth)
+            // The Chat app draws no line under the composer (Ron,
+            // 2026-12-08); the Gateway's chat keeps its disclosure.
+            if AppRole.current != .chat {
+                Text(composerTierDisclosure)
+                    .glassType(GlassTokens.TypeScale.caption)
+                    .foregroundStyle(GlassColor.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: GlassTokens.Size.chatColumnMaxWidth)
+            }
         }
         .padding(.horizontal, GlassTokens.Space.s8)
         .padding(.top, GlassTokens.Space.s3)
@@ -186,18 +190,25 @@ struct ChatComposerView: View {
 
     private var toolbarRow: some View {
         HStack(spacing: GlassTokens.Space.s3) {
-            Button(action: pickAttachment) {
-                HStack(spacing: GlassTokens.Space.s2) {
-                    Image(systemName: "plus")
-                        .glassGlyph(11, weight: .semibold)
-                        .accessibilityHidden(true)
-                    Text(ChatWords.attach)
-                        .lineLimit(1)
+            if AppRole.current == .chat {
+                // Icon only in the Chat app (Ron, 2026-12-08): a round "+",
+                // like the round button beside it; the words are its name.
+                GlassRoundButton(ChatWords.attachAccessibility, systemImage: "plus", action: pickAttachment)
+                    .disabled(isInputDisabled || store.isStreaming)
+            } else {
+                Button(action: pickAttachment) {
+                    HStack(spacing: GlassTokens.Space.s2) {
+                        Image(systemName: "plus")
+                            .glassGlyph(11, weight: .semibold)
+                            .accessibilityHidden(true)
+                        Text(ChatWords.attach)
+                            .lineLimit(1)
+                    }
                 }
+                .buttonStyle(GlassButtonStyle(.glass, size: .inline))
+                .disabled(isInputDisabled || store.isStreaming)
+                .accessibilityLabel(ChatWords.attachAccessibility)
             }
-            .buttonStyle(GlassButtonStyle(.glass, size: .inline))
-            .disabled(isInputDisabled || store.isStreaming)
-            .accessibilityLabel(ChatWords.attachAccessibility)
 
             // The Chat app picks its model here, beside Attach (Private
             // Chat reference).
@@ -277,8 +288,12 @@ struct ChatComposerView: View {
                     Task { await store.send() }
                 } label: {
                     HStack(spacing: GlassTokens.Space.s2) {
-                        Text(ChatWords.send)
-                            .lineLimit(1)
+                        // The Chat app's Send is the arrow alone (Ron,
+                        // 2026-12-08); the words are its name.
+                        if AppRole.current != .chat {
+                            Text(ChatWords.send)
+                                .lineLimit(1)
+                        }
                         Image(systemName: "arrow.up")
                             .glassGlyph(11, weight: .semibold)
                             .accessibilityHidden(true)

@@ -918,10 +918,10 @@ final class MonitorNavigationTests: XCTestCase {
     func test_theSettingsButtonOpensSettingsBeforeOnboarding() throws {
         let window = try Self.text("Views/MonitorWindowView.swift")
         let button = """
-                                GlassRoundButton(MonitorWords.table?.settingsTitle ?? "", icon: .glyph(.gear), action: onSettings)
+                    GlassRoundButton(MonitorWords.table?.settingsTitle ?? "", icon: .glyph(.gear), action: onSettings)
         """
         XCTAssertTrue(window.contains(button))
-        XCTAssertFalse(window.contains(button + "\n                        .disabled("), "the gear is dead before onboarding")
+        XCTAssertFalse(window.contains(button + "\n            .disabled("), "the gear is dead before onboarding")
         // The sections are gated in Ron's Settings modal (#1241 Task 10).
         let modal = try Self.text("Views/Monitor/SettingsModal.swift")
         XCTAssertTrue(modal.contains("""

@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 import TCDesign
 
-/// The room the Chat app's window makes for the receipt (Ron, 2026-12-09):
+/// The room the chat window makes for the receipt (Ron, 2026-12-09):
 /// the window's frame extends past the chat pane and the receipt sits in it
 /// as a second inset pane, the chat pane keeping its width.
 ///
@@ -79,6 +79,8 @@ final class ChatReceiptRoom {
         guard let window, !window.styleMask.contains(.fullScreen) else {
             return slide(to: target, move: current, reduceMotion: reduceMotion)
         }
+        // A window expanded to the screen keeps its width.
+        if window.isZoomed { growth = 0 }
         let width = window.frame.width
         let room = room(at: width)
         // The window's width with no receipt, less what it has grown so far.

@@ -8,11 +8,16 @@ wording. Do not add one from memory.
 
 - A list item that carries an action sits in its own card; rows never sit
   bare on a window. (Ron, 2026-12-08, on the Apps Manager concept.)
-- The Chat app's chat pane is milled into the window: it stands 8pt in from
-  the window's edge on a darker frame, and its lip is a tight, soft wall of
-  shade a few points wide, deeper at the top and sides. No lit line, and no
-  gradient that reaches the pane's content. (Ron, 2026-12-08; wording
-  confirmed the same day. Tokens: `shadow.chatPaneRidge`, `space.s4`.)
+- A pane is milled into its window: it stands 8pt in from the window's edge
+  on a darker frame, and its lip is a tight, soft wall of shade a few points
+  wide, deeper at the top and sides. No lit line, and no gradient that
+  reaches the pane's content. (Ron, 2026-12-08, for Chat; wording confirmed
+  the same day. Every app since 2026-12-09. Tokens: `shadow.chatPaneRidge`,
+  `space.s4`.)
+- A window is one continuous frame. Panes in it are 8pt apart with the frame
+  between them, never detached with the desktop showing through, and the
+  window's buttons and toolbar sit on the frame above them. (Ron, 2026-12-09;
+  wording to confirm. Code: `GlassFramedWindow`, `GlassWindowBacking`.)
 - A popover, menu or panel that macOS frames is one surface: our tint fills the system's frame edge to edge, arrow included, and we draw no card, corner or rim inside it. (Ron, 2026-12-09; wording confirmed the same day. Code: `glassPopoverSurface`; tokens: `popoverFill`, `menuFill`.)
 - In the Chat app, standalone icon buttons and the model picker have no
   container at rest; a fill appears only on hover. A button that floats over

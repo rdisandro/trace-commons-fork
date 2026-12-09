@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One glass pane: the app's outermost containment. Panes float with a gap
-/// between them; there is no window chrome around them.
+/// One glass pane: the app's outermost containment. Panes are set
+/// into one window frame (`GlassFramedWindow`).
 public struct GlassPane<Content: View>: View {
     private let insets: EdgeInsets
     private let isContent: Bool
@@ -12,7 +12,7 @@ public struct GlassPane<Content: View>: View {
     /// content such as the Traces tree. `isContent` puts the pane in the
     /// content layer (the map): the opaque base, never Liquid Glass, so the
     /// glass controls floating on it are not glass on glass. `edge`
-    /// replaces the pane's edge (the map's `mapEdge`).
+    /// replaces the pane's edge (a framed window's `chatPaneRidge`).
     public init(
         padding: CGFloat? = GlassTokens.Space.panePadding, isContent: Bool = false, edge: [GlassShadow]? = nil,
         @ViewBuilder content: () -> Content

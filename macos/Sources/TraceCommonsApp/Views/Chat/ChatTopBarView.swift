@@ -7,7 +7,6 @@ import TCShellCore
 /// model picker, clickable TEE / Privacy proof pill, Temporary toggle,
 /// persistent Monitor launcher pill, and Split View tiling button.
 struct ChatTopBarView: View {
-    let showsSidebar: Bool
     let catalog: DaemonData.ChatModelCatalog?
     let selectedModelId: String?
     let activeModelName: String
@@ -19,7 +18,6 @@ struct ChatTopBarView: View {
     let isReceiptOpen: Bool
     let decisionsOwed: Int?
     let isCoreLoading: Bool
-    let onExpandSidebar: () -> Void
     let onSelectModel: (String) -> Void
     let onOpenModelPicker: () -> Void
     let onInspectReceipt: () -> Void
@@ -33,19 +31,6 @@ struct ChatTopBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
             HStack(spacing: GlassTokens.Space.s3) {
-                // The Chat app's sit above the pane (`ChatWindowBar`).
-                if !showsSidebar, AppRole.current != .chat {
-                    Color.clear
-                        .frame(width: GlassTokens.Space.windowControlsWidth, height: 1)
-                        .accessibilityHidden(true)
-
-                    GlassRoundButton(
-                        ChatWords.expandSidebarAccessibility,
-                        systemImage: "sidebar.left",
-                        small: true,
-                        action: onExpandSidebar)
-                }
-
                 // The Chat app's model picker is in the composer (Private Chat
                 // reference).
                 if AppRole.current != .chat {
@@ -141,7 +126,7 @@ struct ChatTopBarView: View {
     }
 }
 
-/// The Chat app's bar across the window's top, the same in both views (Ron,
+/// The chat window's bar across its top, the same in both views (Ron,
 /// 2026-12-09): the sidebar button after the window's own buttons, and the
 /// chat's title, on the window's backing with no containers. The button and
 /// the bar's height never move; the title starts over the chat pane while
@@ -151,12 +136,6 @@ struct ChatWindowBar: View {
     let showsSidebar: Bool
     let sidebarWidth: CGFloat
     let onToggleSidebar: () -> Void
-
-    /// From the window's top to the bar's controls, level with the window's
-    /// buttons.
-    static let top = GlassTokens.Space.s3
-    /// From the window's top to the chat pane.
-    static let height = top + GlassTokens.Size.control + GlassTokens.Space.s4
 
     private static let buttonLeading = GlassTokens.Space.windowControlsWidth
 
@@ -179,9 +158,12 @@ struct ChatWindowBar: View {
                 .truncationMode(.tail)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.leading, titleLeading)
+                // A double-click here is the window header's.
+                .allowsHitTesting(false)
         }
         .frame(height: GlassTokens.Size.control)
-        .padding(.top, Self.top)
+        .padding(.top, GlassFramedWindow.barTop)
         .padding(.trailing, GlassTokens.Space.s8)
+        .environment(\.glassBareControls, true)
     }
 }

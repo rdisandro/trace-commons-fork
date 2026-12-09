@@ -5,12 +5,11 @@ import TCShellCore
 
 /// Primary Near AI Gateway Chat window (Phase 1 of chat-main-experience).
 ///
-/// Floating `.glassWindow()` layout: collapsible 256pt sidebar + `paneGap` +
-/// main Chat `GlassPane` + 340pt trailing `AttestationReceiptDrawer` (inside
-/// the window's frame in the Chat app, `ChatReceiptRoom`), with
-/// `.glassModalHost()` and `.modifier(TermsHoldPresenter())`. In the Chat
-/// app the sidebar has no gap and no pane of its own: it comes out from
-/// under the chat pane (`ChatSidebarBacking`).
+/// One window frame (`GlassFramedWindow`): the bar across the top, the
+/// collapsible sidebar on the backing, and the chat pane set into it, with
+/// the 340pt `AttestationReceiptDrawer` as a second pane when it is open
+/// (`ChatReceiptRoom`). With `.glassModalHost()` and
+/// `.modifier(TermsHoldPresenter())`.
 struct ChatWindowView: View {
     let navigation: MainWindowNavigation
 
@@ -19,7 +18,7 @@ struct ChatWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("chat.showsSidebar") private var showsSidebar = true
-    /// The Chat app's sidebar width, as its divider was last left.
+    /// The sidebar's width, as its divider was last left.
     @AppStorage("chat.sidebarWidth") private var keptSidebarWidth = Double(GlassTokens.Size.chatSidebarWidth)
     /// The width while the divider is dragged; nil between drags.
     @State private var draggedSidebarWidth: CGFloat?
@@ -88,44 +87,36 @@ struct ChatWindowView: View {
     }
 
     var body: some View {
-        Group {
-            if AppRole.current == .chat {
-                GeometryReader { proxy in
-                    let room = receiptRoom.room(at: proxy.size.width)
-                    panes(receiptRoom: room)
-                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-                        .background {
-                            ChatWindowBacking(
-                                paneLeading: showsSidebar ? sidebarWidth : chatPaneInset,
-                                paneTop: chatPaneTop, inset: chatPaneInset, receiptRoom: room)
-                        }
-                        .overlay(alignment: .topLeading) {
-                            ChatWindowBar(
-                                title: store.activeThread?.title ?? ChatWords.newChat,
-                                showsSidebar: showsSidebar,
-                                sidebarWidth: sidebarWidth,
-                                onToggleSidebar: { toggleSidebar(!showsSidebar) })
-                                // Clear of the receipt's own title.
-                                .padding(.trailing, room)
-                        }
-                        .overlay(alignment: .topLeading) {
-                            if showsSidebar { sidebarDivider }
-                        }
+        GeometryReader { proxy in
+            let room = receiptRoom.room(at: proxy.size.width)
+            panes(receiptRoom: room)
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                .background {
+                    GlassWindowBacking(panes: ChatPanesOutline(
+                        paneLeading: showsSidebar ? sidebarWidth : GlassFramedWindow.inset, receiptRoom: room))
                 }
-                .background(GlassWindowProbe { receiptRoom.attach($0) }.frame(width: 0, height: 0))
-                .onChange(of: store.inspectedReceiptMessageId != nil) { _, open in
-                    if open { closingReceipt = nil }
-                    // A window's frame is never set inside SwiftUI's update.
-                    GlassWindowFrame.onNextTurn { receiptRoom.set(open: open, reduceMotion: reduceMotion) }
+                .overlay(alignment: .topLeading) {
+                    ChatWindowBar(
+                        title: store.activeThread?.title ?? ChatWords.newChat,
+                        showsSidebar: showsSidebar,
+                        sidebarWidth: sidebarWidth,
+                        onToggleSidebar: { toggleSidebar(!showsSidebar) })
+                        // Clear of the receipt's own title.
+                        .padding(.trailing, room)
                 }
-                // What the receipt goes on showing while it closes.
-                .onChange(of: store.inspectedReceipt) { _, receipt in
-                    if let receipt { closingReceipt = receipt }
+                .overlay(alignment: .topLeading) {
+                    if showsSidebar { sidebarDivider }
                 }
-            } else {
-                panes(receiptRoom: 0)
-                    .animation(GlassMotion.standard(reduceMotion), value: store.inspectedReceiptMessageId != nil)
-            }
+        }
+        .background(GlassWindowProbe { receiptRoom.attach($0) }.frame(width: 0, height: 0))
+        .onChange(of: store.inspectedReceiptMessageId != nil) { _, open in
+            if open { closingReceipt = nil }
+            // A window's frame is never set inside SwiftUI's update.
+            GlassWindowFrame.onNextTurn { receiptRoom.set(open: open, reduceMotion: reduceMotion) }
+        }
+        // What the receipt goes on showing while it closes.
+        .onChange(of: store.inspectedReceipt) { _, receipt in
+            if let receipt { closingReceipt = receipt }
         }
         // The Chat app's standalone buttons have no containers (Ron,
         // 2026-12-09).
@@ -133,7 +124,7 @@ struct ChatWindowView: View {
         .frame(
             minWidth: receiptRoom.minimumWindowWidth,
             minHeight: GlassTokens.Size.chatWindowMinHeight)
-        .glassWindow(compactBar: AppRole.current == .chat)
+        .glassWindow()
         .modifier(TermsHoldPresenter())
         .glassModal(isPresented: Binding(
             get: { AppRole.current == .chat && navigation.settingsRequest != nil },
@@ -208,9 +199,11 @@ struct ChatWindowView: View {
             store.attach(client, awaiting: attachment.awaiting)
             await store.run()
         }
+        // Under the hidden title bar, as the Monitor's panes are.
+        .ignoresSafeArea(.container, edges: .top)
     }
 
-    /// The window's panes. `receiptRoom` is the Chat app's room for the
+    /// The window's panes. `receiptRoom` is the room for the
     /// receipt inside the window's frame (`ChatReceiptRoom`).
     private func panes(receiptRoom: CGFloat) -> some View {
         HStack(spacing: 0) {
@@ -219,7 +212,6 @@ struct ChatWindowView: View {
                     store: store,
                     width: sidebarWidth,
                     isCoreLoading: isCoreLoading,
-                    onCollapse: { toggleSidebar(false) },
                     onSelectThread: { threadId in
                         Task { await store.openThread(threadId) }
                     },
@@ -235,42 +227,29 @@ struct ChatWindowView: View {
                         OpenMonitor.request(destination)
                     },
                     onOpenSettings: openSettingsWindow)
-                    // The Chat app's sidebar meets the chat pane and runs
-                    // under it (Ron, 2026-12-08); the Gateway's floats
-                    // beside it with the pane gap.
-                    .padding(.trailing, AppRole.current == .chat ? 0 : GlassTokens.Space.paneGap)
                     .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
 
             // Drawn after the sidebar, so it lies over the sidebar's backing.
-            // In the Chat app the pane stands in from the window's edge
-            // (Ron, 2026-12-08), and from its leading edge too when no
-            // sidebar is beside it.
+            // The pane stands in from the window's edge (Ron, 2026-12-08),
+            // and from its leading edge too when no sidebar is beside it.
             mainChatPane
-                .padding([.trailing, .bottom], chatPaneInset)
-                .padding(.top, chatPaneTop)
-                .padding(.leading, showsSidebar ? 0 : chatPaneInset)
+                .padding([.trailing, .bottom], GlassFramedWindow.inset)
+                .padding(.top, GlassFramedWindow.barHeight)
+                .padding(.leading, showsSidebar ? 0 : GlassFramedWindow.inset)
 
-            if AppRole.current == .chat {
-                Color.clear
-                    .frame(width: receiptRoom)
-                    .overlay(alignment: .topLeading) {
-                        if self.receiptRoom.isDrawn { receiptPanel }
-                    }
-            } else if store.inspectedReceiptMessageId != nil {
-                receiptPanel
-                    .padding(.leading, GlassTokens.Space.paneGap)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
-            }
+            Color.clear
+                .frame(width: receiptRoom)
+                .overlay(alignment: .topLeading) {
+                    if self.receiptRoom.isDrawn { receiptPanel }
+                }
         }
     }
 
-    /// From the settings navigation's width to the receipt's. The Gateway's
-    /// sidebar keeps its one width.
+    /// From the settings navigation's width to the receipt's.
     private static let sidebarWidths = GlassTokens.Size.modalNavWidth...GlassTokens.Size.chatReceiptDrawerWidth
 
     private var sidebarWidth: CGFloat {
-        guard AppRole.current == .chat else { return GlassTokens.Size.chatSidebarWidth }
         let width = draggedSidebarWidth ?? CGFloat(keptSidebarWidth)
         return min(Self.sidebarWidths.upperBound, max(Self.sidebarWidths.lowerBound, width))
     }
@@ -286,8 +265,8 @@ struct ChatWindowView: View {
             draggedSidebarWidth = nil
         }
         .frame(width: GlassTokens.Space.s4)
-        .padding(.top, chatPaneTop)
-        .padding(.bottom, chatPaneInset)
+        .padding(.top, GlassFramedWindow.barHeight)
+        .padding(.bottom, GlassFramedWindow.inset)
         .padding(.leading, sidebarWidth - GlassTokens.Space.s4 / 2)
     }
 
@@ -302,32 +281,13 @@ struct ChatWindowView: View {
 
     // MARK: Main chat pane
 
-    /// The chat pane's edge. In the Chat app (Ron, 2026-12-08) the pane is
-    /// sunk into the surface the sidebar is part of: the sidebar stays flat
-    /// up to the seam and the edge drops away into the pane, so the pane
-    /// casts no shadow, only the sunken edge. The Gateway's is the plain
-    /// pane edge.
-    private var chatPaneEdge: [GlassShadow]? {
-        AppRole.current == .chat ? GlassTokens.Shadow.chatPaneRidge : nil
-    }
-
-    /// How far the Chat app's pane stands in from the window's edge.
-    private var chatPaneInset: CGFloat {
-        AppRole.current == .chat ? GlassTokens.Space.s4 : 0
-    }
-
-    /// From the window's top to the chat pane. In the Chat app the window's
-    /// buttons, the sidebar button and the title sit above the pane, with
-    /// the sidebar open or hidden (Ron, 2026-12-09).
-    private var chatPaneTop: CGFloat {
-        AppRole.current == .chat ? ChatWindowBar.height : 0
-    }
-
+    /// Sunk into the surface the sidebar is part of (Ron, 2026-12-08): the
+    /// sidebar stays flat up to the seam and the edge drops away into the
+    /// pane, so the pane casts no shadow.
     private var mainChatPane: some View {
-        GlassPane(padding: 0, edge: chatPaneEdge) {
+        GlassPane(padding: 0, edge: GlassTokens.Shadow.chatPaneRidge) {
             VStack(spacing: 0) {
                 ChatTopBarView(
-                    showsSidebar: showsSidebar,
                     catalog: store.catalog,
                     selectedModelId: store.activeModelId,
                     activeModelName: store.activeModelDisplayName,
@@ -339,7 +299,6 @@ struct ChatWindowView: View {
                     isReceiptOpen: store.inspectedReceiptMessageId != nil,
                     decisionsOwed: model.decisionsOwed,
                     isCoreLoading: isCoreLoading,
-                    onExpandSidebar: { toggleSidebar(true) },
                     onSelectModel: { store.selectModel($0) },
                     onOpenModelPicker: { Task { await store.loadModels(cacheOnly: true) } },
                     onInspectReceipt: inspectTopBarReceipt,
@@ -467,7 +426,7 @@ struct ChatWindowView: View {
         OpenMonitor.request(.home(.overview))
         GlassWindowFrame.onNextTurn {
             guard let screen = NSScreen.main?.visibleFrame else { return }
-            let gap = GlassTokens.Space.paneGap
+            let gap = GlassTokens.Space.s5
             let halfWidth = floor((screen.width - gap) / 2)
             let chatFrame = NSRect(x: screen.minX, y: screen.minY, width: halfWidth, height: screen.height)
             let monitorFrame = NSRect(x: screen.minX + halfWidth + gap, y: screen.minY, width: halfWidth, height: screen.height)

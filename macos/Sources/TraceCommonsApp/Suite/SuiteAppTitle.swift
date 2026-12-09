@@ -26,5 +26,7 @@ struct SuiteAppTitle: View {
                 .accessibilityAddTraits(.isHeader)
         }
         .frame(height: Self.height)
+        // A double-click here is the window header's.
+        .allowsHitTesting(false)
     }
 }

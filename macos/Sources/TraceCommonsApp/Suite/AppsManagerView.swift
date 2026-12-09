@@ -16,11 +16,9 @@ struct AppsManagerView: View {
 
     /// The concept's window, 900 by 740. No token names this size yet.
     static let defaultSize = CGSize(width: 900, height: 740)
-    /// The frame round the list's pane, the Chat app's.
-    private static let frameInset = GlassTokens.Space.s4
     /// From the window's top to the list's pane: the Chat app's bar, then
     /// the wordmark's row.
-    private static let headerHeight = ChatWindowBar.height + SuiteAppTitle.height + GlassTokens.Space.s5
+    private static let headerHeight = GlassFramedWindow.barHeight + SuiteAppTitle.height + GlassTokens.Space.s5
 
     @MainActor
     static func readInstalled() -> [AppRole: Bool] {
@@ -34,18 +32,18 @@ struct AppsManagerView: View {
                 appList
                     .clipShape(RoundedRectangle(cornerRadius: GlassTokens.Radius.pane, style: .continuous))
             }
-            .padding([.horizontal, .bottom], Self.frameInset)
+            .padding([.horizontal, .bottom], GlassFramedWindow.inset)
         }
         .background {
-            ChatWindowBacking(
-                paneLeading: Self.frameInset, paneTop: Self.headerHeight, inset: Self.frameInset, receiptRoom: 0)
+            GlassWindowBacking(panes: ChatPanesOutline(
+                paneLeading: GlassFramedWindow.inset, paneTop: Self.headerHeight))
         }
         .frame(
             minWidth: GlassTokens.Size.chatWindowMinWidth,
             minHeight: GlassTokens.Size.chatWindowMinHeight)
         // Under the hidden title bar, as the Monitor's panes are.
         .ignoresSafeArea(.container, edges: .top)
-        .glassWindow(compactBar: true)
+        .glassWindow(headerHeight: Self.headerHeight)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             installed = Self.readInstalled()
         }
@@ -53,9 +51,9 @@ struct AppsManagerView: View {
 
     private var header: some View {
         SuiteAppTitle(name: AppsManagerWords.shortName)
-            .padding(.top, ChatWindowBar.height)
+            .padding(.top, GlassFramedWindow.barHeight)
             // On the same edge as the list's headings and cards.
-            .padding(.leading, Self.frameInset + GlassTokens.Space.panePadding)
+            .padding(.leading, GlassFramedWindow.inset + GlassTokens.Space.panePadding)
             .frame(height: Self.headerHeight, alignment: .top)
     }
 

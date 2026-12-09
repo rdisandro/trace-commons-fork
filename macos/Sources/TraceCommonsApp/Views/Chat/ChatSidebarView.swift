@@ -11,7 +11,6 @@ struct ChatSidebarView: View {
     @Bindable var store: ChatStore
     let width: CGFloat
     let isCoreLoading: Bool
-    let onCollapse: () -> Void
     let onSelectThread: (String) -> Void
     let onNewChat: () -> Void
     let onRequestRename: (DaemonData.ChatThreadSummary) -> Void
@@ -51,21 +50,13 @@ struct ChatSidebarView: View {
     }
 
     var body: some View {
-        if AppRole.current == .chat {
-            // Ron, 2026-12-08: in the Chat app the sidebar is one piece with
-            // the chat pane. It has no pane of its own: it sits on the
-            // window's darker backing (`ChatWindowBacking`), which the chat
-            // pane is set into.
-            sidebarColumn
-                .padding(GlassTokens.Space.s5)
-                .frame(width: width)
-                .frame(maxHeight: .infinity, alignment: .topLeading)
-        } else {
-            GlassPane(padding: GlassTokens.Space.s5) {
-                sidebarColumn
-            }
+        // The sidebar has no pane of its own: it lies on the window's
+        // backing, which the chat pane is set into (Ron, 2026-12-08; in the
+        // Gateway's chat too, 2026-12-09).
+        sidebarColumn
+            .padding(GlassTokens.Space.s5)
             .frame(width: width)
-        }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var sidebarColumn: some View {
@@ -85,7 +76,7 @@ struct ChatSidebarView: View {
                 threadList
                 settingsFooter
             } else {
-                headerRow
+                underBar(GlassNearWordmark().frame(height: Self.wordmarkHeight))
                 newChatButton
                 searchField
                 threadList
@@ -94,35 +85,24 @@ struct ChatSidebarView: View {
                 accountFooter
             }
         }
-        .padding(
-            .top,
-            AppRole.current == .chat ? 0 : max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
     }
 
-    /// The Chat app's header: the wordmark and the app's name, under the
-    /// window's bar (`ChatWindowBar`), which holds the sidebar button.
+    /// The Chat app's header: the wordmark and the app's name.
     private var chatHeader: some View {
-        SuiteAppTitle(name: AppsManagerWords.chatName)
+        underBar(SuiteAppTitle(name: AppsManagerWords.chatName))
+    }
+
+    /// The sidebar's header, under the window's bar (`ChatWindowBar`), which
+    /// holds the sidebar button.
+    private func underBar(_ header: some View) -> some View {
+        header
             // On the same edge as the section headings and chat titles
             // below it (Ron, 2026-12-08).
             .padding(.leading, GlassTokens.Space.s3)
-            .padding(.top, ChatWindowBar.height + GlassTokens.Space.s4 - GlassTokens.Space.s5)
+            .padding(.top, GlassFramedWindow.barHeight + GlassTokens.Space.s4 - GlassTokens.Space.s5)
     }
 
-    // MARK: Header & search
-
-    private var headerRow: some View {
-        HStack(spacing: GlassTokens.Space.s3) {
-            GlassNearWordmark()
-                .frame(height: Self.wordmarkHeight)
-            Spacer(minLength: GlassTokens.Space.s2)
-            GlassRoundButton(
-                ChatWords.collapseSidebarAccessibility,
-                systemImage: "sidebar.left",
-                small: true,
-                action: onCollapse)
-        }
-    }
+    // MARK: Search
 
     private var newChatButton: some View {
         Button(action: onNewChat) {
@@ -428,44 +408,16 @@ private struct ChatThreadRow: View {
     }
 }
 
-/// The Chat app's window backing (Ron, 2026-12-08): the surface the sidebar
-/// lies on and the chat pane is set into, so it shows as the sidebar and as
-/// a narrow frame round the pane.
-///
-/// It is a pane, darkened with the well fill so it reads as recessed.
-/// Everything the chat pane and the receipt's pane cover is cut away: no
-/// glass ever samples a second glass under it (never glass on glass).
-struct ChatWindowBacking: View {
+/// The chat window's panes, as its backing (`GlassWindowBacking`) is cut
+/// round them: the chat pane, and the receipt's beside it. The sidebar has
+/// no pane: it lies on the backing (Ron, 2026-12-08).
+struct ChatPanesOutline: Shape {
     /// From the window's leading edge to the chat pane's.
-    let paneLeading: CGFloat
-    /// From the window's top to the panes: the window bar's height.
-    let paneTop: CGFloat
-    /// The frame's width on the panes' other sides, and between them.
-    let inset: CGFloat
-    /// The receipt's room past the chat pane and its frame; 0 with none.
-    let receiptRoom: CGFloat
-
-    var body: some View {
-        GlassPane(padding: 0) {
-            Rectangle().fill(GlassTokens.Color.wellFill.color)
-        }
-        .mask(
-            AroundChatPanesMask(
-                paneLeading: paneLeading, receiptRoom: receiptRoom, paneTop: paneTop, inset: inset,
-                radius: GlassTokens.Radius.pane))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-/// The backing's own rect less the chat pane's rounded rect, and the
-/// receipt's beside it.
-private struct AroundChatPanesMask: Shape {
     var paneLeading: CGFloat
-    var receiptRoom: CGFloat
-    let paneTop: CGFloat
-    let inset: CGFloat
-    let radius: CGFloat
+    /// The receipt's room past the chat pane and its frame; 0 with none.
+    var receiptRoom: CGFloat = 0
+    /// From the window's top to the panes.
+    var paneTop = GlassFramedWindow.barHeight
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(paneLeading, receiptRoom) }
@@ -476,19 +428,19 @@ private struct AroundChatPanesMask: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        let inset = GlassFramedWindow.inset
         func pane(x: CGFloat, width: CGFloat) -> Path {
             Path(
                 roundedRect: CGRect(
                     x: x, y: rect.minY + paneTop, width: max(0, width),
                     height: max(0, rect.height - paneTop - inset)),
-                cornerRadius: radius, style: .continuous)
+                cornerRadius: GlassTokens.Radius.pane, style: .continuous)
         }
-        let chat = pane(
-            x: rect.minX + paneLeading, width: rect.width - paneLeading - inset - receiptRoom)
-        let around = Path(rect).subtracting(chat)
-        guard receiptRoom > 0 else { return around }
-        // At its full width from the start: the window's edge uncovers it.
-        return around.subtracting(
-            pane(x: rect.maxX - receiptRoom, width: GlassTokens.Size.chatReceiptDrawerWidth))
+        var panes = pane(x: rect.minX + paneLeading, width: rect.width - paneLeading - inset - receiptRoom)
+        if receiptRoom > 0 {
+            // At its full width from the start: the window's edge uncovers it.
+            panes.addPath(pane(x: rect.maxX - receiptRoom, width: GlassTokens.Size.chatReceiptDrawerWidth))
+        }
+        return panes
     }
 }

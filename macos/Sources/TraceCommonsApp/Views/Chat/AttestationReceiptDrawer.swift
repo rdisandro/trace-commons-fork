@@ -16,38 +16,23 @@ struct AttestationReceiptDrawer: View {
     let onClose: () -> Void
     let onOpenLedger: () -> Void
 
-    /// In the Chat app the receipt is inside the window's frame (Ron,
-    /// 2026-12-09); in the Gateway it is a floating pane.
-    private let inWindowFrame = AppRole.current == .chat
-
     private static let insightsCopy = TCInsights.copy() ?? [:]
 
     var body: some View {
-        Group {
-            if inWindowFrame {
-                // The title and close button in the window's bar, as the
-                // chat's title is, over the receipt's own inset pane.
-                VStack(spacing: 0) {
-                    header
-                        .frame(height: GlassTokens.Size.control)
-                        .padding(.top, ChatWindowBar.top)
-                        .padding(.leading, GlassTokens.Space.s6)
-                        .padding(.trailing, GlassTokens.Space.s4)
-                        .frame(height: ChatWindowBar.height, alignment: .top)
-                    GlassPane(insets: GlassPaneInsets.inspector, edge: GlassTokens.Shadow.chatPaneRidge) {
-                        content
-                    }
-                    .padding(.bottom, GlassTokens.Space.s4)
-                }
-            } else {
-                GlassPane(insets: GlassPaneInsets.inspector) {
-                    VStack(alignment: .leading, spacing: GlassTokens.Space.s5) {
-                        header
-                        GlassHairline(GlassTokens.Color.rule.color)
-                        content
-                    }
-                }
+        // The title and close button in the window's bar, as the chat's
+        // title is, over the receipt's own inset pane (Ron, 2026-12-09).
+        VStack(spacing: 0) {
+            header
+                .frame(height: GlassTokens.Size.control)
+                .padding(.top, GlassFramedWindow.barTop)
+                .padding(.leading, GlassTokens.Space.s6)
+                .padding(.trailing, GlassTokens.Space.s4)
+                .frame(height: GlassFramedWindow.barHeight, alignment: .top)
+                .environment(\.glassBareControls, true)
+            GlassPane(insets: GlassPaneInsets.inspector, edge: GlassTokens.Shadow.chatPaneRidge) {
+                content
             }
+            .padding(.bottom, GlassFramedWindow.inset)
         }
         .frame(width: GlassTokens.Size.chatReceiptDrawerWidth)
         .onExitCommand(perform: onClose)
@@ -56,10 +41,11 @@ struct AttestationReceiptDrawer: View {
     private var header: some View {
         HStack(spacing: GlassTokens.Space.s3) {
             Text(ChatWords.receiptTitle)
-                .glassType(inWindowFrame ? GlassTokens.TypeScale.title.weight(.regular) : GlassTokens.TypeScale.title)
-                .foregroundStyle(inWindowFrame ? GlassColor.textSecondary : GlassColor.textPrimary)
+                .glassType(GlassTokens.TypeScale.title.weight(.regular))
+                .foregroundStyle(GlassColor.textSecondary)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
             Spacer(minLength: GlassTokens.Space.s2)
             GlassRoundButton(
                 ChatWords.receiptCloseAccessibility,

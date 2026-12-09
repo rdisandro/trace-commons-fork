@@ -342,8 +342,6 @@ struct NearAIChatShell: App {
         Window(AppRole.chat.bundleName ?? ChatWords.windowTitle, id: WindowID.chat) {
             ChatWindowView(navigation: navigation)
                 .environmentObject(model)
-                // Under the hidden title bar, as the Monitor's panes are.
-                .ignoresSafeArea(.container, edges: .top)
                 .modifier(ChatAppLaunch(model: model, navigation: navigation, appDelegate: appDelegate))
                 .tint(GlassTokens.Color.purpleSoft.color)
                 .focusEffectDisabled()

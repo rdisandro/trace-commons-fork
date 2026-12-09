@@ -19,7 +19,7 @@ struct ChatSidebarView: View {
     let onOpenMonitor: (MonitorDestination) -> Void
     let onOpenSettings: () -> Void
 
-    private static let wordmarkHeight: CGFloat = 16
+    static let wordmarkHeight: CGFloat = 16
 
     private static let monitorTabColumns = [
         GridItem(.flexible(), spacing: GlassTokens.Space.s2),

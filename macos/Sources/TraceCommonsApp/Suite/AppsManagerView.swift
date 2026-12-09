@@ -6,7 +6,9 @@ import TCShellCore
 /// The Apps Manager window (fork; Ron's concept canvas, rulings of
 /// 2026-12-07): one window, the NEAR AI wordmark and the app's name over
 /// one list of apps, each in its own card with its action
-/// (`design/CONVENTIONS.md`). It has no side panel (Ron, 2026-12-09).
+/// (`design/CONVENTIONS.md`). It has no side panel, and the list is in a
+/// pane set into the window's backing, as the Chat app's chat is (Ron,
+/// 2026-12-09).
 struct AppsManagerView: View {
     /// Which of the suite's apps are on this Mac, re-read whenever the
     /// window comes forward: an install happens outside this app.
@@ -14,8 +16,14 @@ struct AppsManagerView: View {
 
     /// The concept's window, 900 by 740. No token names this size yet.
     static let defaultSize = CGSize(width: 900, height: 740)
-    /// The wordmark's height: the design system's logo size.
-    static let wordmarkHeight: CGFloat = GlassTokens.Space.s10
+    /// The frame round the list's pane, the Chat app's.
+    private static let frameInset = GlassTokens.Space.s4
+    /// The app's name under the wordmark, one line.
+    private static let nameHeight = GlassTokens.Space.s8
+    /// From the window's top to the list's pane: the Chat app's bar, then
+    /// the wordmark and the name.
+    private static let headerHeight = ChatWindowBar.height + ChatSidebarView.wordmarkHeight
+        + GlassTokens.Space.s2 + nameHeight + GlassTokens.Space.s5
 
     @MainActor
     static func readInstalled() -> [AppRole: Bool] {
@@ -23,13 +31,17 @@ struct AppsManagerView: View {
     }
 
     var body: some View {
-        // 12 on the sides, beside the compact bar's window buttons, so the
-        // wordmark and the cards start under them; the header is the Chat
-        // app's height (Ron, 2026-12-09). The list runs to the foot.
-        GlassPane(insets: EdgeInsets(
-            top: GlassTokens.Space.s5, leading: GlassTokens.Space.s6, bottom: 0, trailing: GlassTokens.Space.s6)
-        ) {
-            appList
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            GlassPane(padding: 0, edge: GlassTokens.Shadow.chatPaneRidge) {
+                appList
+                    .clipShape(RoundedRectangle(cornerRadius: GlassTokens.Radius.pane, style: .continuous))
+            }
+            .padding([.horizontal, .bottom], Self.frameInset)
+        }
+        .background {
+            ChatWindowBacking(
+                paneLeading: Self.frameInset, paneTop: Self.headerHeight, inset: Self.frameInset, receiptRoom: 0)
         }
         .frame(
             minWidth: GlassTokens.Size.chatWindowMinWidth,
@@ -42,42 +54,46 @@ struct AppsManagerView: View {
         }
     }
 
+    private var header: some View {
+        VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
+            GlassNearWordmark()
+                .frame(height: ChatSidebarView.wordmarkHeight)
+            Text(AppsManagerWords.shortName)
+                .glassType(GlassTokens.TypeScale.label)
+                .foregroundStyle(GlassColor.textSecondary)
+                .lineLimit(1)
+                .frame(height: Self.nameHeight)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.top, ChatWindowBar.height)
+        // On the same edge as the list's headings and cards.
+        .padding(.leading, Self.frameInset + GlassTokens.Space.panePadding)
+        .frame(height: Self.headerHeight, alignment: .top)
+    }
+
     // MARK: App list
 
     private var appList: some View {
-        VStack(alignment: .leading, spacing: GlassTokens.Space.s8) {
-            VStack(alignment: .leading, spacing: GlassTokens.Space.s3) {
-                GlassNearWordmark()
-                    .frame(height: Self.wordmarkHeight)
-                Text(AppsManagerWords.shortName)
-                    .glassType(GlassTokens.TypeScale.label)
-                    .foregroundStyle(GlassColor.textSecondary)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            // Clear of the window's close, minimise and zoom buttons.
-            .padding(.top, GlassTokens.Space.windowControlsInset)
+        ScrollView {
+            VStack(alignment: .leading, spacing: GlassTokens.Space.cardGap) {
+                eyebrow(AppsManagerWords.onThisMac)
+                if installed[.chat] == true { chatCard }
+                menuBarCard
+                if installed[.gateway] == true { gatewayCard }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: GlassTokens.Space.cardGap) {
-                    eyebrow(AppsManagerWords.onThisMac)
-                    if installed[.chat] == true { chatCard }
-                    menuBarCard
-                    if installed[.gateway] == true { gatewayCard }
-
-                    eyebrow(AppsManagerWords.moreApps)
-                        .padding(.top, GlassTokens.Space.s4)
-                    if installed[.gateway] != true { gatewayCard }
-                    ForEach(AppsManagerEntry.partners) { entry in
-                        partnerCard(entry)
-                    }
-                    Text(AppsManagerWords.footnote)
-                        .glassType(GlassTokens.TypeScale.caption)
-                        .foregroundStyle(GlassColor.textTertiary)
+                eyebrow(AppsManagerWords.moreApps)
+                    .padding(.top, GlassTokens.Space.s4)
+                if installed[.gateway] != true { gatewayCard }
+                ForEach(AppsManagerEntry.partners) { entry in
+                    partnerCard(entry)
                 }
-                .padding(.bottom, GlassTokens.Space.s6)
+                Text(AppsManagerWords.footnote)
+                    .glassType(GlassTokens.TypeScale.caption)
+                    .foregroundStyle(GlassColor.textTertiary)
             }
-            .scrollIndicators(.never)
+            .padding(GlassTokens.Space.panePadding)
         }
+        .scrollIndicators(.never)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

@@ -4,18 +4,17 @@ import TCDesign
 import TCShellCore
 
 /// The Apps Manager window (fork; Ron's concept canvas, rulings of
-/// 2026-12-07): one window, an inset panel card on the left (wordmark,
-/// account, version) and on the right a title over one list of apps, each
-/// in its own card with its action (`design/CONVENTIONS.md`).
+/// 2026-12-07): one window, the NEAR AI wordmark and the app's name over
+/// one list of apps, each in its own card with its action
+/// (`design/CONVENTIONS.md`). It has no side panel (Ron, 2026-12-09).
 struct AppsManagerView: View {
-    @EnvironmentObject private var model: AppModel
     /// Which of the suite's apps are on this Mac, re-read whenever the
     /// window comes forward: an install happens outside this app.
     @State private var installed = AppsManagerView.readInstalled()
 
     /// The concept's window, 900 by 740. No token names this size yet.
     static let defaultSize = CGSize(width: 900, height: 740)
-    /// The wordmark's height in the panel: the design system's logo size.
+    /// The wordmark's height: the design system's logo size.
     static let wordmarkHeight: CGFloat = GlassTokens.Space.s10
 
     @MainActor
@@ -24,12 +23,12 @@ struct AppsManagerView: View {
     }
 
     var body: some View {
-        GlassPane {
-            HStack(alignment: .top, spacing: GlassTokens.Space.s10) {
-                sidePanel
-                    .frame(width: GlassTokens.Size.modalNavWidth)
-                appList
-            }
+        // 20 on the sides, the window buttons' own inset, so the wordmark
+        // and the cards start under them; the list runs to the foot.
+        GlassPane(insets: EdgeInsets(
+            top: GlassTokens.Space.s9, leading: GlassTokens.Space.s9, bottom: 0, trailing: GlassTokens.Space.s9)
+        ) {
+            appList
         }
         .frame(
             minWidth: GlassTokens.Size.chatWindowMinWidth,
@@ -42,54 +41,20 @@ struct AppsManagerView: View {
         }
     }
 
-    // MARK: Left panel
-
-    private var sidePanel: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
-                VStack(alignment: .leading, spacing: GlassTokens.Space.s3) {
-                    GlassNearWordmark()
-                        .frame(height: Self.wordmarkHeight)
-                    Text(AppsManagerWords.shortName)
-                        .glassType(GlassTokens.TypeScale.label)
-                        .foregroundStyle(GlassColor.textSecondary)
-                }
-                // Clear of the window's close, minimise and zoom buttons.
-                .padding(.top, GlassTokens.Space.windowControlsInset)
-
-                Spacer(minLength: GlassTokens.Space.s8)
-
-                GlassHairline(GlassTokens.Color.rule.color)
-                if let login = model.status.accountLogin, !login.isEmpty {
-                    Text(verbatim: login)
-                        .glassType(GlassTokens.TypeScale.label)
-                        .foregroundStyle(GlassColor.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Text(AppsManagerWords.version(AboutLines.version))
-                    .glassType(GlassTokens.TypeScale.caption)
-                    .foregroundStyle(GlassColor.textTertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
     // MARK: App list
 
     private var appList: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s8) {
-            VStack(alignment: .leading, spacing: GlassTokens.Space.s2) {
-                Text(AppsManagerWords.title)
-                    .glassType(GlassTokens.TypeScale.display)
-                    .foregroundStyle(GlassColor.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Text(AppsManagerWords.subtitle)
-                    .glassType(GlassTokens.TypeScale.body)
+            VStack(alignment: .leading, spacing: GlassTokens.Space.s3) {
+                GlassNearWordmark()
+                    .frame(height: Self.wordmarkHeight)
+                Text(AppsManagerWords.shortName)
+                    .glassType(GlassTokens.TypeScale.label)
                     .foregroundStyle(GlassColor.textSecondary)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .padding(.top, GlassTokens.Space.s8)
+            // Clear of the window's close, minimise and zoom buttons.
+            .padding(.top, GlassTokens.Space.windowControlsInset)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: GlassTokens.Space.cardGap) {
@@ -108,8 +73,7 @@ struct AppsManagerView: View {
                         .glassType(GlassTokens.TypeScale.caption)
                         .foregroundStyle(GlassColor.textTertiary)
                 }
-                .padding(.trailing, GlassTokens.Space.s6)
-                .padding(.bottom, GlassTokens.Space.s2)
+                .padding(.bottom, GlassTokens.Space.s9)
             }
             .scrollIndicators(.never)
         }

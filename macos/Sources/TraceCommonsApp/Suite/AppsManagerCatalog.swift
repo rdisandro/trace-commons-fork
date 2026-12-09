@@ -7,8 +7,6 @@ enum AppsManagerWords {
     static let appName = "NEAR AI Apps Manager"
     static let shortName = "Apps Manager"
     static let open = "Open Apps Manager"
-    static let title = "Apps"
-    static let subtitle = "Your NEAR AI apps in one place."
     static let onThisMac = "On this Mac"
     static let moreApps = "More apps"
     static let footnote = "Partner apps install and sign in on their own. Sites open in your browser."
@@ -28,8 +26,6 @@ enum AppsManagerWords {
     static let gatewayName = "Gateway"
     static let gatewayLine = "Connect coding tools to Private AI and share the traces you choose."
     static let gatewayMenuLine = "Coding tools and traces"
-
-    static func version(_ line: String) -> String { "Version \(line)" }
 }
 
 /// One card under "More apps": an app or site outside this install.

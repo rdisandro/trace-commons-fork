@@ -42,6 +42,8 @@ struct MenuBarGlassPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
             topRow
+            // In the Apps Manager, the NEAR AI apps come first (fork).
+            if AppRole.current == .appsManager { SuiteMenuApps() }
             privateAI
             termsHoldRow
             nudgeRow
@@ -263,7 +265,7 @@ struct MenuBarGlassPanel: View {
             // 2026-10-11): closing it left no way back but the Dock.
             // Settings and Quit are icon buttons in the top row, and
             // Manage rules is gone (owner, 2026-10-19).
-            Button(MenuWords.openApp) { open(nil) }
+            Button(AppRole.current == .appsManager ? AppsManagerWords.open : MenuWords.openApp) { open(nil) }
             // Only where Sparkle runs; Homebrew-managed and other modes have
             // no updater (owner, 2026-10-29). Sparkle's window belongs to a
             // menu-bar app that is not frontmost, so raise the app first.
@@ -390,9 +392,13 @@ private struct PanelSurface: ViewModifier {
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGSize.self, of: \.size) { contentSize = $0 }
                 .background {
-                    // Full bleed, rounded as the window is.
+                    // Full bleed and square, with no edge of its own: the
+                    // system window rounds it and draws the only rim. A
+                    // pane rounded here never matched the window's corner,
+                    // and the window's glass showed round it as a second
+                    // container (Ron, 2026-12-09).
                     Color.clear
-                        .glassTier(.pane, radius: GlassTokens.Radius.menuPanel)
+                        .glassTier(.pane, radius: 0, edge: [])
                         .ignoresSafeArea()
                 }
                 .background(MenuBarMaterialMask().frame(width: 0, height: 0))

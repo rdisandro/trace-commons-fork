@@ -14,15 +14,9 @@ extension AppModel {
             }
             await MainActor.run {
                 guard self.featureFlagClient === client, self.featureFlagReadGeneration == requestGeneration else { return }
-                let chatBefore = self.chatMainExperienceEnabled
-                defer {
-                    // A failed read settles too: the launch then keeps the
-                    // Monitor, the flag-off default.
-                    self.featureFlagsSettled = true
-                    if self.chatMainExperienceEnabled != chatBefore {
-                        Task { await self.refreshReengageDeclaration() }
-                    }
-                }
+                // A failed read settles too: the launch then keeps the
+                // Monitor, the flag-off default.
+                defer { self.featureFlagsSettled = true }
                 guard let snapshot else { self.featureFlags = nil; return }
                 if let old = self.featureFlags, !old.acceptsSuccessor(snapshot) { return }
                 self.featureFlags = snapshot
@@ -36,8 +30,13 @@ extension AppModel {
     }
     func featureIsEnabled(_ id: String) -> Bool { featureFlags?.isEnabled(id) ?? false }
 
-    /// Gateway Chat as the main window, with its menu items and events.
-    var chatMainExperienceEnabled: Bool { featureIsEnabled("chat_main_experience") }
+    /// Whether the Gateway has a chat window of its own, with its menu items
+    /// and its place in the rail. Never, in this fork (Ron, 2026-12-09): Chat
+    /// is an app of its own. Upstream reads `chat_main_experience` here; the
+    /// flag is ignored, so neither a remote rollout nor a local override
+    /// brings the window back. Every upstream branch on this stays in place,
+    /// off, so the daily upstream merge stays small.
+    var chatMainExperienceEnabled: Bool { false }
 
     /// The launch's answer to "is Chat primary": nil while a running daemon's
     /// flags have not settled (the launch waits), false whenever no running

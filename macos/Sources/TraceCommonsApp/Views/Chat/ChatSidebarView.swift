@@ -2,14 +2,15 @@ import SwiftUI
 import TCDesign
 import TCShellCore
 
-/// Collapsible 256pt left sidebar of the Chat window:
+/// Collapsible left sidebar of the Chat window, 256pt wide unless the Chat
+/// app's divider has been dragged:
 /// wordmark + collapse control, New chat, live Search chats, grouped local
 /// thread list, pinned Gateway Monitor launcher card, and Account footer.
 struct ChatSidebarView: View {
     @EnvironmentObject private var model: AppModel
     @Bindable var store: ChatStore
+    let width: CGFloat
     let isCoreLoading: Bool
-    let onCollapse: () -> Void
     let onSelectThread: (String) -> Void
     let onNewChat: () -> Void
     let onRequestRename: (DaemonData.ChatThreadSummary) -> Void
@@ -49,9 +50,33 @@ struct ChatSidebarView: View {
     }
 
     var body: some View {
-        GlassPane(padding: GlassTokens.Space.s5) {
-            VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
-                headerRow
+        // The sidebar has no pane of its own: it lies on the window's
+        // backing, which the chat pane is set into (Ron, 2026-12-08; in the
+        // Gateway's chat too, 2026-12-09).
+        sidebarColumn
+            .padding(GlassTokens.Space.s5)
+            .frame(width: width)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var sidebarColumn: some View {
+        VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
+            if AppRole.current == .chat {
+                // The Chat app (fork; Ron, 2026-12-08): search leads its
+                // row with a round New chat button after it, and no rule
+                // stands over the footer.
+                chatHeader
+                HStack(spacing: GlassTokens.Space.s3) {
+                    searchField
+                    GlassRoundButton(
+                        ChatWords.newChatAccessibility,
+                        icon: .newChat,
+                        action: onNewChat)
+                }
+                threadList
+                settingsFooter
+            } else {
+                underBar(GlassNearWordmark().frame(height: Self.wordmarkHeight))
                 newChatButton
                 searchField
                 threadList
@@ -59,25 +84,25 @@ struct ChatSidebarView: View {
                 GlassHairline(GlassTokens.Color.rule.color)
                 accountFooter
             }
-            .padding(.top, max(0, GlassTokens.Space.windowControlsInset - GlassTokens.Space.s5))
-        }
-        .frame(width: GlassTokens.Size.chatSidebarWidth)
-    }
-
-    // MARK: Header & search
-
-    private var headerRow: some View {
-        HStack(spacing: GlassTokens.Space.s3) {
-            GlassNearWordmark()
-                .frame(height: Self.wordmarkHeight)
-            Spacer(minLength: GlassTokens.Space.s2)
-            GlassRoundButton(
-                ChatWords.collapseSidebarAccessibility,
-                systemImage: "sidebar.left",
-                small: true,
-                action: onCollapse)
         }
     }
+
+    /// The Chat app's header: the wordmark and the app's name.
+    private var chatHeader: some View {
+        underBar(SuiteAppTitle(name: AppsManagerWords.chatName))
+    }
+
+    /// The sidebar's header, under the window's bar (`ChatWindowBar`), which
+    /// holds the sidebar button.
+    private func underBar(_ header: some View) -> some View {
+        header
+            // On the same edge as the section headings and chat titles
+            // below it (Ron, 2026-12-08).
+            .padding(.leading, GlassTokens.Space.s3)
+            .padding(.top, GlassFramedWindow.barHeight + GlassTokens.Space.s4 - GlassTokens.Space.s5)
+    }
+
+    // MARK: Search
 
     private var newChatButton: some View {
         Button(action: onNewChat) {
@@ -224,19 +249,33 @@ struct ChatSidebarView: View {
         .disabled(disabled)
     }
 
-    // MARK: Account footer
+    // MARK: Footer
+
+    private var signInButton: some View {
+        NearAiSignInButton(
+            title: ChatWords.accountSignIn,
+            accessibilityName: model.managedText("sign_in_near_ai_accessibility"),
+            style: GlassButtonStyle(.glass, size: .inline)
+        ) {
+            Task { await model.signInToNearAI() }
+        }
+        .disabled(model.credentialBusy || (model.nearAiSigningIn && !model.canRestartNearAiBrowserSignIn))
+    }
+
+    /// The Chat app's footer (Ron, 2026-12-09): Settings in the corner, with
+    /// its name. The account is in Settings; only a sign-in the chat waits
+    /// for is offered here.
+    private var settingsFooter: some View {
+        HStack(spacing: GlassTokens.Space.s3) {
+            ChatSettingsRow(action: onOpenSettings)
+            if needsNearAiSignIn { signInButton }
+        }
+    }
 
     private var accountFooter: some View {
         HStack(spacing: GlassTokens.Space.s3) {
             if needsNearAiSignIn {
-                NearAiSignInButton(
-                    title: ChatWords.accountSignIn,
-                    accessibilityName: model.managedText("sign_in_near_ai_accessibility"),
-                    style: GlassButtonStyle(.glass, size: .inline)
-                ) {
-                    Task { await model.signInToNearAI() }
-                }
-                .disabled(model.credentialBusy || (model.nearAiSigningIn && !model.canRestartNearAiBrowserSignIn))
+                signInButton
                 Spacer(minLength: GlassTokens.Space.s2)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
@@ -260,6 +299,35 @@ struct ChatSidebarView: View {
                 small: true,
                 action: onOpenSettings)
         }
+    }
+}
+
+/// Settings as a row of the sidebar, with the chats' inset and hover.
+private struct ChatSettingsRow: View {
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: GlassTokens.Space.s4) {
+                GlassGlyphView(.gear)
+                    .accessibilityHidden(true)
+                Text(MonitorWords.table?.settingsTitle ?? "")
+                    .glassType(GlassTokens.TypeScale.label)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(GlassColor.textPrimary)
+            .padding(.horizontal, GlassTokens.Space.s3)
+            .frame(height: GlassTokens.Size.controlLarge)
+            .background(
+                RoundedRectangle(cornerRadius: GlassTokens.Radius.control, style: .continuous)
+                    .fill(hovering ? GlassTokens.Color.rowHover.color : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(GlassPressStyle())
+        .onHover { hovering = $0 }
     }
 }
 
@@ -337,5 +405,42 @@ private struct ChatThreadRow: View {
             Button(ChatWords.delete, role: .destructive, action: onDelete)
                 .accessibilityLabel(ChatWords.deleteChatLabel(title: thread.title))
         }
+    }
+}
+
+/// The chat window's panes, as its backing (`GlassWindowBacking`) is cut
+/// round them: the chat pane, and the receipt's beside it. The sidebar has
+/// no pane: it lies on the backing (Ron, 2026-12-08).
+struct ChatPanesOutline: Shape {
+    /// From the window's leading edge to the chat pane's.
+    var paneLeading: CGFloat
+    /// The receipt's room past the chat pane and its frame; 0 with none.
+    var receiptRoom: CGFloat = 0
+    /// From the window's top to the panes.
+    var paneTop = GlassFramedWindow.barHeight
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(paneLeading, receiptRoom) }
+        set {
+            paneLeading = newValue.first
+            receiptRoom = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let inset = GlassFramedWindow.inset
+        func pane(x: CGFloat, width: CGFloat) -> Path {
+            Path(
+                roundedRect: CGRect(
+                    x: x, y: rect.minY + paneTop, width: max(0, width),
+                    height: max(0, rect.height - paneTop - inset)),
+                cornerRadius: GlassTokens.Radius.pane, style: .continuous)
+        }
+        var panes = pane(x: rect.minX + paneLeading, width: rect.width - paneLeading - inset - receiptRoom)
+        if receiptRoom > 0 {
+            // At its full width from the start: the window's edge uncovers it.
+            panes.addPath(pane(x: rect.maxX - receiptRoom, width: GlassTokens.Size.chatReceiptDrawerWidth))
+        }
+        return panes
     }
 }

@@ -64,6 +64,9 @@ struct ChatThreadView: View {
                             follow = ChatScrollFollow()
                             scrollToBottom(proxy)
                         }
+                        // It floats over the conversation, so it keeps its
+                        // container where the window's other buttons have none.
+                        .environment(\.glassBareControls, false)
                         .padding(GlassTokens.Space.s4)
                     }
                 }
@@ -175,10 +178,6 @@ private struct ChatAssistantTurnRow: View {
         ChatTierTone.pillLabel(tier: effectiveTier, proof: proofLabel)
     }
 
-    private var pillTone: GlassTag.Tone {
-        ChatTierTone.tagTone(tier: effectiveTier, proof: proofLabel)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: GlassTokens.Space.s4) {
             if !message.content.isEmpty {
@@ -188,7 +187,14 @@ private struct ChatAssistantTurnRow: View {
             switch message.status {
             case .streaming:
                 HStack(spacing: GlassTokens.Space.s3) {
-                    GlassSpinner()
+                    // The Chat app and the rail's mini chat think with the
+                    // N (Private Chat reference); the Gateway keeps its
+                    // spinner.
+                    if AppRole.current == .gateway {
+                        GlassSpinner()
+                    } else {
+                        GlassThinkingMark()
+                    }
                     Text(ChatWords.statusStreaming)
                         .glassType(GlassTokens.TypeScale.caption)
                         .foregroundStyle(GlassColor.textTertiary)
@@ -263,7 +269,7 @@ private struct ChatAssistantTurnRow: View {
 
             if message.receiptSummary != nil || message.status == .complete {
                 Button(action: onInspectReceipt) {
-                    GlassTag(pillLabel, tone: pillTone)
+                    ChatProofTag(proof: ChatProof(label: proofLabel, tier: effectiveTier))
                 }
                 .buttonStyle(GlassPressStyle())
                 .accessibilityLabel(

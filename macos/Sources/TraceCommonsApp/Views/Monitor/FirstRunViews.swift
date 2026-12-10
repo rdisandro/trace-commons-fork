@@ -87,7 +87,7 @@ struct FirstRunWindowView: View {
             dismissWindow(id: WindowID.firstRun)
             OpenMonitor.request(LaunchRouting.handOff(
                 pending: navigation.pending,
-                chatPrimary: model.featureIsEnabled("chat_main_experience")))
+                chatPrimary: model.chatMainExperienceEnabled))
         }
     }
 }

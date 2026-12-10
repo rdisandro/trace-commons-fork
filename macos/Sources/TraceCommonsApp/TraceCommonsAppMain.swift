@@ -27,6 +27,12 @@ import TCShellCore
 @main
 enum TraceCommonsEntry {
     static func main() {
+        // The fork's other two bundles around this executable (`AppRole`).
+        switch AppRole.current {
+        case .chat: return NearAIChatShell.main()
+        case .appsManager: return AppsManagerLaunch.main()
+        case .gateway: break
+        }
         if #available(macOS 15, *) {
             TraceCommonsShell<PrimaryLaunchSuppressed>.main()
         } else {
@@ -35,30 +41,24 @@ enum TraceCommonsEntry {
     }
 }
 
-/// Whether SwiftUI opens the Monitor or Chat by itself at launch. Only
-/// these two scenes take the policy; first run, Settings, About and the
-/// menu preview keep the scene modifiers they had before Chat.
+/// Whether SwiftUI opens the Monitor by itself at launch. Only that scene
+/// takes the policy; first run, Settings, About and the menu preview keep
+/// their own scene modifiers.
 protocol PrimaryWindowLaunchPolicy {
     associatedtype LaunchedMonitor: Scene
-    associatedtype LaunchedChat: Scene
     @MainActor static func launchMonitor(_ monitor: MonitorScene) -> LaunchedMonitor
-    @MainActor static func launchChat(_ chat: ChatScene) -> LaunchedChat
 }
 
 /// macOS 14: SwiftUI's own launch window, which cannot be suppressed there.
-/// It is the first window scene, the Monitor, so a launch with Chat off is
-/// the launch from before Chat; with Chat primary the Launcher puts Chat in
-/// its place (`Launcher.dismissAutoOpenedMonitor`).
+/// It is the first window scene, the Monitor.
 enum PrimaryLaunchAutomatic: PrimaryWindowLaunchPolicy {
     static func launchMonitor(_ monitor: MonitorScene) -> MonitorScene { monitor }
-    static func launchChat(_ chat: ChatScene) -> ChatScene { chat }
 }
 
-/// macOS 15 and later: no Monitor or Chat unless something asks for it.
+/// macOS 15 and later: no Monitor unless something asks for it.
 @available(macOS 15, *)
 enum PrimaryLaunchSuppressed: PrimaryWindowLaunchPolicy {
     static func launchMonitor(_ monitor: MonitorScene) -> some Scene { monitor.defaultLaunchBehavior(.suppressed) }
-    static func launchChat(_ chat: ChatScene) -> some Scene { chat.defaultLaunchBehavior(.suppressed) }
 }
 
 struct TraceCommonsShell<PrimaryLaunch: PrimaryWindowLaunchPolicy>: App {
@@ -121,18 +121,14 @@ struct TraceCommonsShell<PrimaryLaunch: PrimaryWindowLaunchPolicy>: App {
         .menuBarExtraStyle(.window)
 
         // Gateway Monitor (Home, Private AI, Traces, Insights): the main
-        // window (R5 of #1173) while `chat_main_experience` is off, and a
-        // secondary window while it is on. Declared first: on macOS 14
-        // SwiftUI opens the first window scene at launch, and with the flag
-        // off that must stay the Monitor.
+        // window (R5 of #1173), and the only one: upstream's chat window
+        // (#2369) is retired in this fork, where Chat is an app of its own
+        // (`NearAIChatShell`; Ron, 2026-12-09). Declared first: on macOS 14
+        // SwiftUI opens the first window scene at launch.
         PrimaryLaunch.launchMonitor(MonitorScene(
             model: model, compute: compute, navigation: navigation,
             insightsStoreSelection: insightsStoreSelection, missionDrafts: missionDrafts,
             privateInferenceMenu: privateInferenceMenu, chatMenu: chatMenu))
-
-        // Near AI Gateway Chat: the main window when `chat_main_experience`
-        // is enabled.
-        PrimaryLaunch.launchChat(ChatScene(model: model, navigation: navigation))
 
         #if DEBUG
         // The menu-bar item and popover in a window (R13 of #1173), for
@@ -181,27 +177,6 @@ struct SettingsWindowView: View {
             .glassModalHost()
             .environment(\.glassModalCloseLabel, MonitorWords.table?.close ?? "")
             .onAppear { navigation.activateServicesForWindow() }
-    }
-}
-
-/// Near AI Gateway Chat's primary window scene.
-struct ChatScene: Scene {
-    let model: AppModel
-    let navigation: MainWindowNavigation
-
-    var body: some Scene {
-        Window(ChatWords.windowTitle, id: WindowID.chat) {
-            ChatWindowView(navigation: navigation)
-                .environmentObject(model)
-                .onAppear { navigation.activateServicesForWindow() }
-                .tint(GlassTokens.Color.purpleSoft.color)
-                .focusEffectDisabled()
-                .glassAnimationVisibility()
-                .windowBreadcrumb(.chat)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: GlassTokens.Size.chatWindowWidth, height: GlassTokens.Size.chatWindowHeight)
-        .windowResizability(.contentMinSize)
     }
 }
 
@@ -403,6 +378,10 @@ struct MonitorCommands: Commands {
                 .keyboardShortcut(KeyEquivalent(Self.newChatKey), modifiers: Self.tabModifiers)
             }
         }
+        // File > Open Apps Manager (fork), while the Apps Manager is installed.
+        CommandGroup(after: .newItem) {
+            OpenAppsManagerMenuItem()
+        }
         CommandGroup(after: .sidebar) {
             if chatMenu.enabled {
                 Button(ChatWords.railChat) { OpenMonitor.request(.chat(threadId: nil)) }
@@ -510,10 +489,10 @@ final class PrivateInferenceMenuItem: ObservableObject {
     }
 }
 
-/// Whether the app menu carries Gateway Chat's items, derived from
-/// `AppModel` and republished only when `chat_main_experience` changes, for
-/// the same reason as `PrivateInferenceMenuItem`: `MonitorCommands` must not
-/// observe the whole model.
+/// Whether the app menu carries a chat window's items, derived from
+/// `AppModel` and republished only on a change, for the same reason as
+/// `PrivateInferenceMenuItem`: `MonitorCommands` must not observe the whole
+/// model. Always off in this fork (`AppModel.chatMainExperienceEnabled`).
 @MainActor
 final class ChatPrimaryMenuState: ObservableObject {
     @Published private(set) var enabled: Bool
@@ -522,7 +501,7 @@ final class ChatPrimaryMenuState: ObservableObject {
     init(model: AppModel) {
         enabled = model.chatMainExperienceEnabled
         watch = model.$featureFlags
-            .map { $0?.isEnabled("chat_main_experience") ?? false }
+            .map { [weak model] _ in model?.chatMainExperienceEnabled ?? false }
             .removeDuplicates()
             .sink { [weak self] on in self?.enabled = on }
     }
@@ -639,10 +618,19 @@ private struct Launcher: View {
         }
         appDelegate.compute = compute
         appDelegate.model = model
-        // The edge rail, if the contributor turned it on in Settings.
-        EdgeRailController.shared.attach(model: model, navigation: navigation)
+        // The edge rail, if the contributor turned it on in Settings. With
+        // the Apps Manager on this Mac the rail and the menu-bar item are
+        // its own (fork, Ron 2026-12-08): this app draws neither and makes
+        // sure the Apps Manager is running.
+        if NearAISuite.drawsSharedSurfaces {
+            EdgeRailController.shared.attach(model: model, navigation: navigation)
+        } else {
+            SuiteStatusItem.hideOwn()
+            NearAISuite.startAppsManagerInBackground()
+        }
         navigation.registerServiceStart { startServices() }
         activateServices()
+        NearAISuite.followCoreHost(model)
         // The only thing a digest action may do is open the Monitor at
         // Traces.
         Notifier.shared.onReview = { OpenMonitor.request(.traces(entryId: nil)) }
@@ -876,7 +864,7 @@ private struct Launcher: View {
 }
 
 enum WindowID {
-    /// Near AI Gateway Chat, primary window when `chat_main_experience` is enabled.
+    /// The Chat app's window (`NearAIChatShell`). The Gateway has none.
     static let chat = "trace-commons-chat"
     /// The glass monitor window (R5), secondary launchable window when Chat is primary.
     static let monitor = "trace-commons-monitor"

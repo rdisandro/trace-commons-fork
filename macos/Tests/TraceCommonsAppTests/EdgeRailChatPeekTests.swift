@@ -4,8 +4,8 @@ import TCShellCore
 import XCTest
 @testable import TraceCommonsApp
 
-/// The edge rail's Chat peek (owner, 2026-12-06): an extra peek only with
-/// `chat_main_experience` on, listing up to five saved chats in the Chat
+/// The edge rail's Chat peek (owner, 2026-12-06), which in this fork only
+/// the Apps Manager's rail has (Ron, 2026-12-09), listing up to five saved chats in the Chat
 /// sidebar's order, each opening its thread; New chat as Cmd-N; and a
 /// failed read shown as unknown, never as an empty list.
 @MainActor
@@ -45,11 +45,27 @@ final class EdgeRailChatPeekTests: XCTestCase {
         }
     }
 
-    /// On, Chat is the last peek, its tile named with its peek's title.
-    func test_flagOnTheRailShowsTheChatPeek() throws {
+    /// The Gateway has no chat window in this fork (Ron, 2026-12-09), so
+    /// `chat_main_experience` on, by a rollout or a local override, adds
+    /// nothing to it: no Chat peek, no Chat menu items.
+    func test_flagOnTheGatewayStillHasNoChat() throws {
         let app = try model(chat: true)
-        XCTAssertTrue(app.chatMainExperienceEnabled)
-        XCTAssertEqual(EdgeRailPeek.shown(chat: app.chatMainExperienceEnabled), [.privateAI, .traces, .insights, .chat])
+        XCTAssertTrue(app.featureIsEnabled("chat_main_experience"))
+        XCTAssertFalse(app.chatMainExperienceEnabled)
+        XCTAssertFalse(ChatPrimaryMenuState(model: app).enabled)
+        XCTAssertEqual(EdgeRailPeek.shown(chat: app.chatMainExperienceEnabled), [.privateAI, .traces, .insights])
+    }
+
+    /// The apps that draw a chat take its live events whatever the flags
+    /// say, or a reply never appears; the Gateway never takes them.
+    func test_theAppsWithAChatTakeItsLiveEvents() {
+        XCTAssertEqual(AppModel.chatEvents(for: .chat), DaemonDataEvent.chatOptInEvents)
+        XCTAssertEqual(AppModel.chatEvents(for: .appsManager), DaemonDataEvent.chatOptInEvents)
+        XCTAssertEqual(AppModel.chatEvents(for: .gateway), [])
+    }
+
+    /// Where the rail has Chat, its tile is named with its peek's title.
+    func test_theChatPeekIsNamedByItsTitle() {
         XCTAssertEqual(EdgeRailPeek.resolved(.chat, chat: true), .chat)
         XCTAssertEqual(EdgeRailPeek.chat.name(nav: nil, shell: nil), ChatWords.railChat)
         XCTAssertFalse(ChatWords.railChat.isEmpty, "the tile's label is the core's")

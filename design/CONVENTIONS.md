@@ -2,7 +2,35 @@
 
 Fork-only (see `FORK.md`). This file says where the design sources of truth
 are in this repository, and holds taste rules once Ron has confirmed their
-wording. No rule is recorded here yet: do not add one from memory.
+wording. Do not add one from memory.
+
+## Taste rules
+
+- A list item that carries an action sits in its own card; rows never sit
+  bare on a window. (Ron, 2026-12-08, on the Apps Manager concept.)
+- A pane is milled into its window: it stands 8pt in from the window's edge
+  on a darker frame, and its lip is a tight, soft wall of shade a few points
+  wide, deeper at the top and sides. No lit line, and no gradient that
+  reaches the pane's content. (Ron, 2026-12-08, for Chat; wording confirmed
+  the same day. Every app since 2026-12-09. Tokens: `shadow.chatPaneRidge`,
+  `space.s4`.)
+- A window is one continuous frame. Panes in it are 8pt apart with the frame
+  between them, never detached with the desktop showing through, and the
+  window's buttons and toolbar sit on the frame above them. (Ron, 2026-12-09;
+  wording to confirm. Code: `GlassFramedWindow`, `GlassWindowBacking`.)
+- A popover, menu or panel that macOS frames is one surface: our tint fills the system's frame edge to edge, arrow included, and we draw no card, corner or rim inside it. (Ron, 2026-12-09; wording confirmed the same day. Code: `glassPopoverSurface`; tokens: `popoverFill`, `menuFill`.)
+- In the Chat app, standalone icon buttons and the model picker have no
+  container at rest; a fill appears only on hover. A button that floats over
+  text keeps its container. (Ron, 2026-12-09; wording confirmed the same day.
+  Code: `glassBareControls`, `glassBareControl`; token: `controlHover`.)
+- A NEAR AI suite app titles its window with the NEAR AI logo, a thin
+  vertical divider and the app's name, on one row in that order. The logo is
+  16pt high, the divider is as tall as the logo with 8pt on each side, and
+  the row starts on the same left edge as the headings below it. This is a
+  default, not a hard rule, and it does not affect the Gateway, whose UI has
+  no NEAR AI logo. (Ron, 2026-12-09, for the Apps Manager and Chat; wording
+  confirmed the same day. Code: `SuiteAppTitle`; tokens: `space.s8`,
+  `space.s4`, `hairlineHighContrast`.)
 
 ## Where things live
 
@@ -29,3 +57,11 @@ Kept on purpose through every upstream merge; each has a line in
   `macos/Tests/TraceCommonsAppTests/TabOrderTests.swift`).
 - The flow map's wrapped dash phase
   (`macos/Sources/TraceCommonsApp/Views/Monitor/FlowMapView.swift`).
+- The Gateway has no chat window; Chat is its own app, on upstream's chat
+  backend, which answers without `chat_main_experience`
+  (`macos/Sources/TraceCommonsApp/AppModel+FeatureFlags.swift`,
+  `macos/Sources/TraceCommonsApp/TraceCommonsAppMain.swift`, `chat_enabled`
+  in `crates/trace-commons-contributor/src/daemon/chat/mod.rs`).
+- No notice that another app runs the core
+  (`macos/Sources/TraceCommonsApp/Views/Monitor/MonitorNotices.swift`,
+  `macos/Sources/TraceCommonsApp/Views/ShellNotices.swift`).

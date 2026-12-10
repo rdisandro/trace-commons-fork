@@ -459,15 +459,16 @@ final class MonitorNavigationTests: XCTestCase {
                     TraceCommonsShell<PrimaryLaunchAutomatic>.main()
                 }
         """))
-        XCTAssertTrue(main.contains("chat.defaultLaunchBehavior(.suppressed)"))
         XCTAssertTrue(main.contains("monitor.defaultLaunchBehavior(.suppressed)"))
-        XCTAssertEqual(main.components(separatedBy: "defaultLaunchBehavior(.suppressed)").count - 1, 2,
-                       "only Chat and the Monitor are suppressed; first run, Settings and About keep their modifiers")
-        // macOS 14 opens the first window scene by itself: the Monitor, so a
-        // launch with Chat off is the launch from before Chat.
+        XCTAssertEqual(main.components(separatedBy: "defaultLaunchBehavior(.suppressed)").count - 1, 1,
+                       "only the Monitor is suppressed; first run, Settings and About keep their modifiers")
+        // macOS 14 opens the first window scene by itself: the Monitor.
         let monitorScene = try XCTUnwrap(main.range(of: "PrimaryLaunch.launchMonitor(MonitorScene("))
-        let chatScene = try XCTUnwrap(main.range(of: "PrimaryLaunch.launchChat(ChatScene("))
-        XCTAssertLessThan(monitorScene.lowerBound, chatScene.lowerBound, "the Monitor is declared before Chat")
+        let firstRunScene = try XCTUnwrap(main.range(of: "FirstRunScene(model: model"))
+        XCTAssertLessThan(monitorScene.lowerBound, firstRunScene.lowerBound, "the Monitor is the first window scene")
+        // The Gateway has no chat window (Ron, 2026-12-09): no scene, so
+        // nothing can open one and macOS cannot restore one.
+        XCTAssertFalse(main.contains("ChatWindowView("), "Chat is an app of its own (`NearAIChatShell`)")
         XCTAssertEqual(main.components(separatedBy: "Window(\"Monitor\", id: WindowID.monitor)").count - 1, 1,
                        "one Monitor scene, inside the policy's reach")
         XCTAssertEqual(main.components(separatedBy: "@main").count - 1, 1)
@@ -857,8 +858,7 @@ final class MonitorNavigationTests: XCTestCase {
         XCTAssertTrue(window.contains("Self.inspectorAvailable(shownTab, homePage: homePage, insightsDetail:"))
     }
 
-    /// Finishing first run closes it and hands off to the active primary
-    /// window (Chat when `chat_main_experience` is enabled, else Monitor Home).
+    /// Finishing first run closes it and hands off to the Monitor's Home.
     func test_finishingFirstRunOpensTheMonitor() throws {
         let firstRun = try Self.text("Views/Monitor/FirstRunViews.swift")
         XCTAssertTrue(firstRun.contains("dismissWindow(id: WindowID.firstRun)"))
@@ -868,7 +868,7 @@ final class MonitorNavigationTests: XCTestCase {
                     dismissWindow(id: WindowID.firstRun)
                     OpenMonitor.request(LaunchRouting.handOff(
                         pending: navigation.pending,
-                        chatPrimary: model.featureIsEnabled("chat_main_experience")))
+                        chatPrimary: model.chatMainExperienceEnabled))
                 }
         """), "the hand-off must follow requiresOnboarding turning false, on the always-present container")
     }

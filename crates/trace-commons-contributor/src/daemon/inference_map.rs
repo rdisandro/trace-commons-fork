@@ -1974,21 +1974,12 @@ mod tests {
         assert!(ledger_rows(&s).is_none());
     }
 
-    /// With `chat_main_experience` on and no `chat_*` call made in this
-    /// daemon run (a quiet login-item launch, a restart), background readers
-    /// still see Gateway Chat history already on disk.
+    /// With no `chat_*` call made in this daemon run (a quiet login-item
+    /// launch, a restart), background readers still see Chat history already
+    /// on disk, and `chat_main_experience` need not be on.
     #[tokio::test]
     async fn chat_history_on_disk_reads_without_a_chat_call() {
-        // The flag is latched at daemon start: persist the choice, then load.
         let (_dir, store) = crate::config::tests_support::temp_store();
-        crate::feature_flags::Runtime::for_store(&store)
-            .unwrap()
-            .set_local_override(
-                crate::daemon::chat::CHAT_MAIN_EXPERIENCE_FLAG,
-                Some(true),
-                Utc::now(),
-            )
-            .unwrap();
         let s = DaemonShared::load(store).unwrap();
         let home = s.store.dir().join(crate::config::DAEMON_CHAT_ROUTE_DIR);
         std::fs::create_dir_all(&home).unwrap();

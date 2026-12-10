@@ -89,12 +89,13 @@ const MIN_CHAT_BALANCE_NANOS: i64 = 100_000_000;
 const FUNDS_CHECK_WITHIN: Duration = Duration::from_secs(5);
 const CATALOGUE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Registry id of the rollout flag gating every `chat_*` IPC method. Off
-/// (the registry default), the methods refuse with
-/// [`ERR_CHAT_FEATURE_DISABLED`] and `chat.sqlite` is never opened.
+/// Registry id of upstream's rollout flag for the Gateway's own chat window.
+///
+/// Upstream it also gates every `chat_*` IPC method. In this fork it does
+/// not: that window is retired and Chat is an app of its own, so the backend
+/// answers whatever the flag says (see [`chat_enabled`]).
 pub const CHAT_MAIN_EXPERIENCE_FLAG: &str = "chat_main_experience";
-/// Fixed refusal label for a `chat_*` method while
-/// [`CHAT_MAIN_EXPERIENCE_FLAG`] is off.
+/// Fixed refusal label for a `chat_*` method while [`chat_enabled`] is false.
 pub const ERR_CHAT_FEATURE_DISABLED: &str = "chat-feature-disabled";
 
 /// Combined cap on the inline bytes of one `chat_send_message` request
@@ -120,7 +121,7 @@ fn socket_framed() -> bool {
 /// Daemon-owned coordinator for Gateway Chat state, routing, and streaming.
 pub struct ChatService {
     /// State directory `chat.sqlite` lives in; opened lazily on the first
-    /// `chat_*` call while [`CHAT_MAIN_EXPERIENCE_FLAG`] is on.
+    /// `chat_*` call.
     state_dir: std::path::PathBuf,
     persistent: std::sync::OnceLock<Result<ChatStore, ChatStoreError>>,
     pub(crate) ephemeral: EphemeralStore,
@@ -145,9 +146,9 @@ impl ChatService {
     /// Prepare the idle `ChatRoute` + `ChatLedger` without touching disk.
     ///
     /// `chat.sqlite` is opened, and the ledger's SQLite fallback loaded, only
-    /// by [`ChatService::activate`] on the first `chat_*` call while
-    /// [`CHAT_MAIN_EXPERIENCE_FLAG`] is on. Until then every ledger read is
-    /// empty, so Monitor, Menu Bar and Insights merge nothing from Chat.
+    /// by [`ChatService::activate`] on the first `chat_*` call. A background
+    /// reader loads a ledger already on disk
+    /// ([`ChatService::arm_ledger_if_enabled`]) and creates nothing.
     #[must_use]
     pub fn open(store: &ConfigStore) -> Self {
         let ledger = Arc::new(ChatLedger::new(store));
@@ -393,9 +394,17 @@ async fn check_chat_balance(shared: &DaemonShared) -> Result<(), IpcError> {
     Err(ipc_err(ERR_UNAVAILABLE, ERR_CHAT_BALANCE_TOO_LOW))
 }
 
-/// Whether the `chat_main_experience` rollout flag is on for this daemon.
-pub(crate) fn chat_enabled(shared: &DaemonShared) -> bool {
-    shared.feature_flags.is_enabled(CHAT_MAIN_EXPERIENCE_FLAG)
+/// Whether this daemon answers `chat_*`: always, in this fork (Ron,
+/// 2026-12-09).
+///
+/// The standalone Chat app and the edge rail's mini chat run on this backend,
+/// on a core any of the three NEAR AI apps may be hosting, so it cannot hang
+/// on [`CHAT_MAIN_EXPERIENCE_FLAG`], which is off by default and now stands
+/// only for the Gateway window the fork retired. Upstream reads the flag
+/// here; keeping the one function keeps the upstream merge to this body.
+/// Sign-in, balance, model and dry-run refusals are unchanged.
+pub(crate) fn chat_enabled(_shared: &DaemonShared) -> bool {
+    true
 }
 
 /// Dispatch all 9 canonical `chat_*` IPC methods (§2.3).
@@ -1271,23 +1280,45 @@ mod tests {
         );
     }
 
-    /// With `chat_main_experience` off (the registry default) every chat
-    /// method refuses with a fixed label and `chat.sqlite` is never created.
+    /// The standalone Chat app needs no rollout flag: with
+    /// `chat_main_experience` off (the registry default) a chat is created,
+    /// listed and read back, and no method refuses as disabled. Nothing is on
+    /// disk until the first `chat_*` call, background readers included.
     #[tokio::test]
-    async fn chat_methods_refuse_and_touch_no_disk_while_the_flag_is_off() {
+    async fn chat_answers_with_the_gateway_window_flag_off() {
         let (_dir, s) = shared();
-        assert!(!chat_enabled(&s));
-        for method in CHAT_METHODS {
-            let err = handle_async(&s, method, json!({})).await.unwrap_err();
-            assert_eq!(err.message, ERR_CHAT_FEATURE_DISABLED, "{method}");
-        }
-        assert!(
-            !s.store
-                .dir()
-                .join(crate::config::DAEMON_CHAT_DB_FILE)
-                .exists()
-        );
+        assert!(!s.feature_flags.is_enabled(CHAT_MAIN_EXPERIENCE_FLAG));
+        let db = s.store.dir().join(crate::config::DAEMON_CHAT_DB_FILE);
+
+        s.chat.arm_ledger_if_enabled(&s);
+        assert!(!db.exists(), "a background reader must create nothing");
         assert!(s.chat.opened_store().is_none());
+
+        let listed = handle_async(&s, "chat_list_threads", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["threads"], json!([]));
+        assert!(db.exists());
+
+        let thread = s
+            .chat
+            .persistent_store()
+            .unwrap()
+            .create_thread("m", "near_ai", false)
+            .unwrap();
+        let listed = handle_async(&s, "chat_list_threads", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["threads"][0]["id"], json!(thread.id));
+        handle_async(&s, "chat_get_thread", json!({ "thread_id": thread.id }))
+            .await
+            .unwrap();
+
+        for method in CHAT_METHODS {
+            if let Err(err) = handle_async(&s, method, json!({})).await {
+                assert_ne!(err.message, ERR_CHAT_FEATURE_DISABLED, "{method}");
+            }
+        }
     }
 
     /// Staging re-checks, under the lock delete and collect-off take, that

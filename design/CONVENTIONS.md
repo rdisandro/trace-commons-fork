@@ -57,3 +57,11 @@ Kept on purpose through every upstream merge; each has a line in
   `macos/Tests/TraceCommonsAppTests/TabOrderTests.swift`).
 - The flow map's wrapped dash phase
   (`macos/Sources/TraceCommonsApp/Views/Monitor/FlowMapView.swift`).
+- The Gateway has no chat window; Chat is its own app, on upstream's chat
+  backend, which answers without `chat_main_experience`
+  (`macos/Sources/TraceCommonsApp/AppModel+FeatureFlags.swift`,
+  `macos/Sources/TraceCommonsApp/TraceCommonsAppMain.swift`, `chat_enabled`
+  in `crates/trace-commons-contributor/src/daemon/chat/mod.rs`).
+- No notice that another app runs the core
+  (`macos/Sources/TraceCommonsApp/Views/Monitor/MonitorNotices.swift`,
+  `macos/Sources/TraceCommonsApp/Views/ShellNotices.swift`).

@@ -32,6 +32,7 @@ enum SuiteBootstrap {
         appDelegate.model = model
         navigation.registerServiceStart { model.start() }
         navigation.activateServicesIfNeeded { model.start() }
+        NearAISuite.followCoreHost(model)
         if AppRole.current == .appsManager {
             // The menu-bar item and the edge rail are the Apps Manager's
             // (Ron, 2026-12-08). The rail comes on with the install: a

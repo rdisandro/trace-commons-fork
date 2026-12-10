@@ -1872,9 +1872,11 @@ final class AppModel: ObservableObject {
         let liveData = self.liveData
         // Feature changes are always accepted. `reengage_due` is declared
         // on this same subscription once the system's answer is known, only while a
-        // notification can be posted, and Gateway Chat's streaming events only
-        // while `chat_main_experience` is on (`refreshReengageDeclaration`).
-        let subscription = daemon.subscribe(accepts: ["feature_flags_changed"]) { json in
+        // notification can be posted, and Chat's streaming events only in an
+        // app that draws a chat (`chatEvents(for:)`).
+        let subscription = daemon.subscribe(
+            accepts: ["feature_flags_changed"] + Self.chatEvents(for: AppRole.current)
+        ) { json in
             liveData?.deliver(eventJSON: json)
             // Rust background thread. Nothing observable may be touched
             // here; hop first, always.
@@ -1900,16 +1902,26 @@ final class AppModel: ObservableObject {
         // rather than from waiting on a snapshot that will never arrive.
     }
 
+    /// Chat's live events (a reply's text as it streams, its end and its
+    /// proof), for the apps that draw a chat: the Chat app, and the Apps
+    /// Manager for the edge rail's mini chat. The Gateway has no chat (Ron,
+    /// 2026-12-09), so it never takes their text. Declared from the first
+    /// subscription, whatever the feature flags say: without them a reply is
+    /// written to disk and never appears.
+    nonisolated static func chatEvents(for role: AppRole) -> [String] {
+        switch role {
+        case .chat, .appsManager: DaemonDataEvent.chatOptInEvents
+        case .gateway: []
+        }
+    }
+
     /// Declares `reengage_due` when a notification can be posted now, and
     /// withdraws it when one cannot. Called at start, when the permission
     /// prompt is answered, and when the app comes forward (the contributor
     /// may have changed it in System Settings).
     func refreshReengageDeclaration() async {
         let reengageEvents = await reengageAccepts()
-        // Read after the await: a call begun before the flags loaded must not
-        // finish last and withdraw the chat events a later call declared.
-        let chat = chatMainExperienceEnabled ? DaemonDataEvent.chatOptInEvents : []
-        let accepts = reengageEvents + ["feature_flags_changed"] + chat
+        let accepts = reengageEvents + ["feature_flags_changed"] + Self.chatEvents(for: AppRole.current)
         reengage?.update(accepts: accepts)
     }
 
@@ -2076,6 +2088,30 @@ final class AppModel: ObservableObject {
             // The handle stayed allocated on purpose; the process is exiting.
             lastActionError = "shutdown: handle-leaked-\(reason)"
         }
+    }
+
+    /// Takes the core over after another NEAR AI app quit, if that app was
+    /// hosting it (fork): this app hosts it, or attaches to whichever app
+    /// got there first (`DaemonStartup`). Without this an attached app,
+    /// Chat above all, stays cut off until it is opened again.
+    ///
+    /// Asks the core first, since the app that quit may have been attached
+    /// too. Only a connection that is gone counts; a core that answers with
+    /// a refusal is still there.
+    func takeOverCoreIfHostQuit() async {
+        guard isAttachedDaemon, !configDirectory.isEmpty, let asked = liveData else { return }
+        do {
+            _ = try await asked.status()
+            return
+        } catch DaemonDataError.unreachable {
+            // The host is gone.
+        } catch {
+            return
+        }
+        guard liveData === asked else { return }
+        shutdown()
+        startup = .starting
+        startDaemon(at: configDirectory, settingsJSON: nil)
     }
 
     // MARK: - Publishing

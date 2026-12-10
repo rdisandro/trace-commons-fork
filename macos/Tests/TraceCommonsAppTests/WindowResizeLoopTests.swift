@@ -236,9 +236,11 @@ final class WindowResizeLoopTests: XCTestCase {
             WindowBreadcrumb.Scene.allCases.map(\.label),
             ["chat", "monitor", "menu-bar panel", "settings", "first run", "edge rail"])
         let app = try Self.text(Self.appSource)
-        for scene in [".windowBreadcrumb(.chat)", ".windowBreadcrumb(.monitor)", ".windowBreadcrumb(.settings)", ".windowBreadcrumb(.firstRun)"] {
+        for scene in [".windowBreadcrumb(.monitor)", ".windowBreadcrumb(.settings)", ".windowBreadcrumb(.firstRun)"] {
             XCTAssertTrue(app.contains(scene), scene)
         }
+        // The chat window is the Chat app's alone (Ron, 2026-12-09).
+        XCTAssertTrue(try Self.text("TraceCommonsApp/Suite/SuiteApps.swift").contains(".windowBreadcrumb(.chat)"))
         XCTAssertTrue(try Self.text(Self.panelSource).contains(".windowBreadcrumb(.menuBarPanel)"))
         XCTAssertTrue(try Self.text(Self.railSource).contains(".windowBreadcrumb(.edgeRail)"))
     }

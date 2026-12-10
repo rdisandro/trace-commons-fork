@@ -10,7 +10,7 @@ import Foundation
 enum AppRole: String, CaseIterable, Sendable {
     /// Near AI Gateway: the Monitor, its menu-bar item and edge rail.
     case gateway
-    /// NEAR AI Chat: the chat window alone.
+    /// NEAR AI Chat: the chat window alone, and the only app with one.
     case chat
     /// NEAR AI Apps Manager: the list of NEAR AI apps, and its menu-bar item.
     case appsManager = "apps-manager"
@@ -115,6 +115,19 @@ enum NearAISuite {
         configuration.arguments = [backgroundArgument]
         configuration.environment = reviewEnvironment
         NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    }
+
+    /// Watches for another NEAR AI app quitting: it may have been hosting
+    /// the core this app is attached to (`AppModel.takeOverCoreIfHostQuit`).
+    static func followCoreHost(_ model: AppModel) {
+        let siblings = Set(AppRole.allCases.filter { $0 != AppRole.current }.compactMap(identifier(for:)))
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak model] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let quit = app?.bundleIdentifier, siblings.contains(quit) else { return }
+            Task { @MainActor in await model?.takeOverCoreIfHostQuit() }
+        }
     }
 
     /// A development launch's switches (dry run, sample data, state

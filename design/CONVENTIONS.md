@@ -67,6 +67,11 @@ wording. Do not add one from memory.
 - The menu-bar panel is grouped by app: a section for each, its name with
   its Open on the first row, and no app cards. (Ron, 2026-12-14; wording
   confirmed the same day. Code: `SuiteMenuSection`.)
+- A first run opens at the size of the Gateway's first-run window in every
+  app. The window grows to the app's own size only when setup ends. (Ron,
+  2026-12-22; wording confirmed the same day. Code:
+  `FirstRunProgress.minimumSize`; for Chat, `SuiteFirstRunWindowSize`, in the
+  patch on upstream #2423 and not in the fork yet.)
 
 ## Where things live
 
